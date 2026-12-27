@@ -237,6 +237,7 @@ def target(node, n, want, d):
         key, what = SWITCHES[want >> 8]; name = unit_names().get(node)
         # Only a board that reports "x" knows this request; an older one would take it for something else
         if not name or d.get("panel") or "x" not in d or extras(d).get(key, -1) < 0: return None, "This unit's setting can't be changed here."
+        if key in ("dc", "ed") and name == "Apex 300" and d.get("dc") != 1: return None, "The Apex 300 has no DC output of its own, only with the Hub D1 box."
         # layout.json "board": outputs that power a LoRa board, the hub or the router. Off (or ECO, which turns it off later) would leave nobody able to turn it back on
         if want >> 8 < 4 and want & 1 == (want >> 8 >= 2) and ("ac", "dc")[want >> 8 & 1] in layout()["board"].get(str(node), ()): return None, "This output powers part of Grid Keeper, so you couldn't turn it back on from here. Use the button on the unit."
         return f"{name} {what} to {SCREENS[want & 255] if key == 'sc' else 'on' if want & 1 else 'off'}", None

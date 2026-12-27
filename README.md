@@ -55,7 +55,7 @@ Then open http://127.0.0.1:8000. Press anything you like: nothing real is connec
 |---|---|---|
 | EcoFlow Smart Home Panel 2 | grid, house use, all 12 circuits | circuits on and off, outage priorities, operating mode, backup reserve, charging power and limit |
 | EcoFlow Delta Pro Ultra (through the panel) | battery, input, output | input limit for a generator or solar |
-| Bluetti Elite 100 V2, Elite 200 V2, Apex 300 | battery, power in and out | AC and DC output, working mode, charge range and speed, grid amps, ECO, screen timeout |
+| Bluetti Elite 100 V2, Elite 200 V2, Apex 300 | battery, power in and out | AC and DC output (the Apex 300 has DC only with its Hub D1), working mode, charge range and speed, grid amps, ECO, screen timeout |
 | Bluetti Elite 10 | battery, power in and out | AC and DC output, ECO, screen timeout |
 
 You don't need all of them. One battery is enough. Without a panel, the panel's boxes on the page show "?". Other models won't work without changes to the code.

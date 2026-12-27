@@ -456,6 +456,7 @@ function askGen(n, v) {
 const SWITCH = [['ac', 'AC output'], ['dc', 'DC output'], ['ea', 'ECO mode for AC'], ['ed', 'ECO mode for DC'], ['sc', 'Screen turns off after']], SCREENS = [[2, '30 sec'], [3, '1 min'], [4, '5 min'], [5, 'Never']];
 function switchRow(u, i) {
   const [key, label] = SWITCH[i], now = u.d[key], b = busy(), own = i < 4 && (S.layout.board[u.id] || []).includes(i & 1 ? 'dc' : 'ac'); if (u.d.x === undefined || !(now >= 0)) return '';
+  if (i < 4 && i & 1 && u.name === 'Apex 300' && u.d.dc !== 1) return '';   // no DC output of its own: only with the Hub D1 box, and then once it's on
   return `<h3>${label}</h3>` + opts(-14, (i === 4 ? SCREENS : [[1, 'On', own && i > 1], [0, 'Off', own && i < 2]]).map(([v, l, no]) => [i << 8 | v, l, no]), i << 8 | now, u.old || b || upd(u.id), b?.circuit === -14 && b.want >> 8 === i ? b : null, u.id) + (own && i < 2 ? hint('Off is locked: this output powers part of Grid Keeper (a LoRa board, the hub or the router), so it could only be turned back on at the unit.') : '');
 }
 const outBox = u => switchRow(u, 0) + switchRow(u, 1);

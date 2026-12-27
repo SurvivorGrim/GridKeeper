@@ -90,6 +90,8 @@ assert h.Switcher.wire(-6, 9, "Elite 100 V2") == (8, 1, 9) and h.Switcher.wire(-
 dash.AMP_UNITS = {"Elite 100 V2": 9}
 assert dash.amps("Elite 100 V2", {"am": 2}) == 0 and dash.amps("Elite 100 V2", {"am": 2, "a3": -1}) == 0 and dash.amps("Elite 100 V2", {"am": 2, "a3": 9}) == 9 and dash.amps("Apex 300", {"am": 12}) == 0
 for want, d, fine in ((8, {"am": 2}, 0), (8, {"am": 2, "a3": 9}, 1), (10, {"am": 2, "a3": 9}, 0)): assert (dash.target(3, -6, want, {"md": 1, "hi": 100, **d})[1] is None) == bool(fine), (want, d)
+for i, dc, good in ((1, 0, False), (3, 0, False), (1, 1, True), (3, 1, True), (0, 0, True), (4, 0, True)):   # the Apex has DC only with the Hub D1
+    got = dash.target(4, -14, i << 8 | (3 if i == 4 else 1 if i < 2 else 0), {"soc": 90, "ac": 1, "dc": dc, "x": 40}); assert (got[1] is None) == good, (i, dc, got)
 # the Apex: a confirmed input limit is followed by the same charging limit, once; nothing follows a failure
 dash.AMP_UNITS = {"Apex 300": 12}; assert dash.amps("Apex 300", {"am": 10, "a3": 12}) == 12 and dash.amps("Apex 300", {"am": 10}) == 0
 assert post(P(-7, 9, 4))[0] == 400, "only the hub itself asks for this one"
