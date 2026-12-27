@@ -23,7 +23,7 @@ See and control your EcoFlow and Bluetti home batteries from your own web page, 
 
 <img src="images/settings.png" width="49%" alt="Delta Pro Ultra settings"> <img src="images/battery.png" width="49%" alt="Bluetti battery settings">
 
-**Blackout mode.** When the grid goes down, the page shows how long the battery lasts, what uses the most and which batteries are low. Afterwards you can review the whole outage. The optional Android app also sounds an alarm.
+**Blackout mode.** When the grid goes down, the page shows how long the battery lasts, what uses the most and which batteries are low. Afterwards you can review the whole outage. If a circuit that charges a battery is still off once the power is back, you get a warning. The optional Android app also sounds an alarm.
 
 ![Blackout mode](images/blackout.png)
 
@@ -114,6 +114,12 @@ To open the setup again, for another battery or a replacement board: `~/pw/bin/p
 - A vendor firmware update can break the connection. Update one unit at a time and check the page after each.
 
 **What goes online:** the installer downloads its parts, and if you have EcoFlow units, the setup signs in to EcoFlow once for your account's ID number. Your password isn't saved. After that, nothing is sent to anyone.
+
+## Cutting off the vendor cloud (optional)
+Grid Keeper doesn't need it. Once everything works for you:
+1. Update the units' firmware in the vendor's app, and set a Bluetooth code there if it offers one. The code may only stop the app, not other software nearby.
+2. Give each unit a fixed address in your router, then block those addresses from the internet with a firewall rule. A rule is easy to switch off again.
+3. Keep your vendor accounts, and don't unbind anything. For a later firmware update, switch the rule off, update one unit at a time, and switch it on again.
 
 ## For the more technical
 <details><summary>Other countries</summary>

@@ -51,6 +51,9 @@ if sc in("bad","back"):
         for i in (1,3,4): db.execute("insert into outage_log values(1,?,?,?)",(ts+i,i,json.dumps({**B[i],"soc":round(99-(20+i*9)*f),"v":0 if off else 1220})))
 db.execute('create table auto(node,enabled,text)'); db.execute("insert into auto values(1,1,'Waiting for more sun. Solar input 35 W, device usage 455 W (15 min average)')")
 if sc=="shot": db.execute("delete from commands")
+if sc=="still":   # the power is back, but a circuit that charges a battery stayed off
+    P["c"][5].update(on=0,w=0); db.execute("update latest set data=? where node=2",(json.dumps(P),)); db.execute("delete from commands")
+    db.execute("create table if not exists outages(id integer primary key,start,end,soc0,soc1)"); db.execute("insert into outages values(1,?,?,96,90)",(t-4000,t-1500))
 if sc=="small":   # batteries only, no panel
     json.dump({str(i):{"name":N[i],"key":"x"} for i in (1,5)},open(d+'/nodes.json','w')); json.dump({"powers":{"1":"Home office","5":"Router"}},open(d+'/layout.json','w'))
     for q in ("latest","history"): db.execute(f"delete from {q} where node in (2,3,4)")

@@ -47,4 +47,14 @@ assert keys(t + 700) == ["silent1", "silent2"]; latest(1, t, soc=90, age=900); a
 h.save("update.json", {"node": 1}); h.save("update-status.json", {"node": 1, "percent": 5, "text": "sending", "ok": None}); assert "silent1" not in keys()
 (h.DIR / "update.json").unlink(); latest(1, t, soc=90, age=1); latest(2, t, soc=95, age=1, panel=1); dash.BACKUPS = h.DIR / "b"; assert keys() == []
 dash.BACKUPS.mkdir(); f = dash.BACKUPS / "gridkeeper-1.tar.age"; f.write_text("x"); assert keys() == []; os.utime(f, (t - 4 * 86400,) * 2); assert keys() == ["backup"]
+# after an outage: a circuit that charges a battery and stayed off is reported once the panel had time to turn it back on
+import shutil; shutil.rmtree(dash.BACKUPS); h.save("layout.json", {"feeds": {"1": 5}})
+C = lambda on: [{"n": 5, "on": on, "w": 0, "link": 0, "name": "Office"}, {"n": 6, "on": 0, "w": 0, "link": 0, "name": "Shed"}]
+db.execute("create table if not exists outages(id integer primary key,start,end,soc0,soc1)"); db.execute("delete from outages"); db.commit()
+latest(1, t, soc=90, age=1); latest(2, t, soc=95, age=1, panel=1, gv=120, c=C(0)); assert keys() == []   # no outage: someone chose to turn it off
+db.execute("insert into outages values(1,?,?,95,90)", (t - 900, t - 60)); db.commit(); assert keys() == []   # give the panel two minutes
+db.execute("update outages set end=?", (t - 200,)); db.commit(); assert keys() == ["feed1"] and "Office is still off" in dash.problems()[0][1] and "Elite 200 V2" in dash.problems()[0][2], dash.problems()
+latest(2, t, soc=95, age=1, panel=1, gv=0, c=C(0)); assert keys() == []   # down again
+latest(2, t, soc=95, age=1, panel=1, gv=120, c=C(1)); assert keys() == []   # back on
+latest(2, t, soc=95, age=1, panel=1, gv=120, c=C(0)); db.execute("update outages set end=null"); db.commit(); assert "feed1" not in keys(); db.execute("update outages set end=?", (t - 90000,)); db.commit(); assert keys() == []
 print("dpu tests pass")

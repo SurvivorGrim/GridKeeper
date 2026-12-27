@@ -68,7 +68,7 @@ def state():
             u["ampMax"] = AMP_UNITS.get(n["name"], 0)
             u["ampCharge"] = u["data"].get("am") if n["name"] == "Apex 300" else None   # it has a second limit, for charging only
         out.append(u)
-    return {"now": time.time(), "units": out, "commands": commands(), "layout": layout(), "sun": last_sun(), "outage": (outages(1, time.time() - 600) or [None])[0], "update": updating(), "genSafe": GEN_SAFE, "dcin": dpu_input(), "backup": next((p for p in problems() if p[0] == "backup"), None), "dpu": {"max": DPU_MAX, "safe": DPU_SAFE, "peak10": peak(600), "peakDay": peak(86400)}}
+    return {"now": time.time(), "units": out, "commands": commands(), "layout": layout(), "sun": last_sun(), "outage": (outages(1, time.time() - 600) or [None])[0], "update": updating(), "genSafe": GEN_SAFE, "dcin": dpu_input(), "backup": next((p for p in problems() if p[0] == "backup"), None), "still": still_off(time.time()), "dpu": {"max": DPU_MAX, "safe": DPU_SAFE, "peak10": peak(600), "peakDay": peak(86400)}}
 
 SOURCE = {0: "the grid", 1: "battery", 2: "the generator", 3: "nothing: emergency stop", 4: "nothing: no power source"}
 
@@ -141,6 +141,18 @@ def dpu_input():
     try: return json.loads((DIR / "dpu.json").read_text())
     except (OSError, ValueError): return None
 
+def still_off(t):
+    """After an outage: circuits that charge a battery but didn't come back on. The panel keeps one off that was switched by hand."""
+    o = (outages(1) or [None])[0]
+    if not o or not o["end"] or not 120 < t - o["end"] < 86400: return []
+    for ts, raw in query("select ts, data from latest"):
+        try: d = json.loads(raw)
+        except ValueError: continue
+        if d.get("panel") and t - ts + d.get("age", 0) < 120 and d.get("gv", 0) >= 90:
+            names, off = unit_names(), {c["n"]: c["name"] or f"Circuit {c['n']}" for c in d.get("c", []) if c["on"] == 0}
+            return [[f"feed{u}", f"{off[n]} is still off", f"The power is back, but this circuit charges the {names.get(int(u), 'battery')}. Turn it on."] for u, n in layout()["feeds"].items() if n in off]
+    return []
+
 LOW, SILENT = 25, 600   # percent, seconds
 BACKUPS = Path.home() / "gridkeeper-backups"
 def problems(t=None):
@@ -154,6 +166,7 @@ def problems(t=None):
         if up.get("node") == i: continue
         if soc is None or t - ts + d.get("age", 0) > SILENT: out.append([f"silent{i}", f"{'Smart Panel' if panel else name}: no readings", "Nothing heard for over 10 minutes."])
         elif soc < LOW: out.append([f"low{i}", f"{name} is low", f"Battery at {soc:.0f}%."])
+    out += still_off(t)
     made = [f.stat().st_mtime for f in BACKUPS.glob("gridkeeper-*.tar.age")]   # put here by recovery/backup.py on the PC
     if made and t - max(made) > 3 * 86400: out.append(["backup", "No recent backup", f"The last one is {(t - max(made)) / 86400:.0f} days old. The PC makes one a day while it's on."])
     return out

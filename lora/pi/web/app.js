@@ -81,6 +81,7 @@ function alerts() {
     else if (u.soc != null && u.soc < 20) add(1, u.name + ' is low', u.soc + '%' + (u.left ? ', about ' + u.left : ''));
   }
   if (S.backup) add(0, S.backup[1], S.backup[2]);
+  for (const w of S.still || []) add(0, w[1], w[2]);
   A.sort((a, b) => b.bad - a.bad);
 }
 const busy = () => S.commands.find(c => c.circuit !== -13 && (c.status === 'new' || c.status === 'sending') && now - c.ts < 40);
