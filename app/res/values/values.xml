@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="hub">https://192.168.1.50:8443</string>
+  <color name="back">#0b0e13</color>
+  <style name="App" parent="@android:style/Theme.DeviceDefault.NoActionBar"><item name="android:windowBackground">@color/back</item></style>
+</resources>

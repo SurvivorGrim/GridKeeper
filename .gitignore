@@ -1,0 +1,13 @@
+*.bin
+!firmware/**/*.bin
+*.apk
+*.idsig
+.pio/
+__pycache__/
+signing/
+hub.crt
+*.p12
+*.key
+nodes*.json
+config.json
+capture.json

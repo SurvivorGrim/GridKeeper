@@ -1,0 +1,18 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Grid Keeper</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"></head>
+<body><header><a class="brand" href="#overview"><img src="/icon.svg" alt="" width="28" height="28">Grid Keeper</a>
+<nav aria-label="Pages"><a href="#overview">Overview</a><a href="#map">Map</a><a href="#history">History</a></nav>
+<span class="grow"></span><a id="pill" class="pill" href="#overview" role="status">Connecting</a><span id="fresh" class="muted"></span><form method="post" action="/logout"><button class="quiet">Log out</button></form></header>
+<main>
+<div id="blackout"></div><div id="alerts"></div>
+<section id="v-overview"><div id="stats"></div><div class="cols"><div class="card"><h2>Batteries</h2><div id="batts"></div></div><div class="card"><h2>Circuits</h2><div id="circuits"></div></div></div></section>
+<section id="v-map" hidden><div class="card"><div class="row"><h2>Map</h2><span class="grow"></span><div class="seg" role="group" aria-label="Map view"><button data-mode="power" aria-pressed="true">Power</button><button data-mode="radio" aria-pressed="false">Radio</button></div></div><div id="map"></div><p class="muted small" id="mapnote"></p></div></section>
+<section id="v-history" hidden>
+<div class="row range"><label for="range">Show the last</label><select id="range"><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400" selected>1 day</option><option value="604800">1 week</option><option value="2592000">30 days</option></select></div>
+<div class="card"><h2>Battery level</h2><div id="h-soc"></div><details><summary>Show as numbers</summary><div id="h-nums"></div></details></div>
+<div class="card"><h2>House use</h2><div id="h-use"></div></div>
+<div class="card"><h2>Power outages</h2><div id="outs"></div></div>
+<div class="card"><h2>Switch log</h2><div id="log"></div></div></section>
+</main>
+<dialog id="detail" aria-label="Details"><div id="detailBody"></div></dialog>
+<dialog id="ask" aria-labelledby="askTitle"><h2 id="askTitle"></h2><p id="askText"></p><div class="row"><button id="askNo" autofocus>Cancel</button><span class="grow"></span><button id="askYes" class="primary"></button></div></dialog><div id="toast" hidden role="status"></div>
+<script src="/app.js"></script></body></html>
