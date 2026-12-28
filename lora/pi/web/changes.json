@@ -1,0 +1,11 @@
+{"version": "2.0", "app": "1.8", "boards": {"814a3f82": "2.0", "f4f87b12": "2.0", "e67a6c10": "2.0", "76e0717b": "2.0", "1fe8455b": "1.9"}, "board": "2.0", "enough": {"Elite 10": ["1.9"]},
+ "list": [
+  {"version": "2.0", "date": "2026-12-28", "notes": [
+   "New Overview: four bars for every battery, amps for every circuit, and Home use split by where the power comes from.",
+   "Each Home use bar opens a window that shows how it is worked out.",
+   "Rename batteries and circuits. Circuit names are saved in the Smart Panel.",
+   "History: totals, cost and savings, totals by circuit, and one time menu for the whole page.",
+   "Settings page: electricity price, warnings, phone alerts, password, system status, location and versions.",
+   "Sun forecast for today and tomorrow, with how much your solar panels could make.",
+   "The phone and tablet app can update itself from the hub, at home on Wi-Fi.",
+   "If the hub stops, the boards put batteries that run on solar back on the grid after 10 minutes."]}]}

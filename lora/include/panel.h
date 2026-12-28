@@ -18,6 +18,9 @@ struct PanelData {
   bool prioOdd = false;        // the list came with something in it we don't know, so it must not be sent back
   int genW = -1, genMax = -1, genType = -1, genSet = -1;   // generator settings: battery charging power, most it can give
   char name[12][33] = {};
+  // Each circuit's details exactly as the panel last sent them with its name, so a new name can go back with everything else unchanged.
+  struct Info { uint8_t split[8] = {}, splitLen = 0; bool odd = false; uint16_t amps = 0, icon = 0, heard[4] = {}; } info[12];   // heard: how often each of fields 1 to 4 came in; 0 = never
+  int mainA = -1;              // "master_cur" in the panel's settings
   struct Source { uint8_t flags = 0, soc = 0, ctrl = 0, force = 0; int outW = 0, inW = 0, pvLow = 0, pvHigh = 0; } src[3];
 };
 
@@ -69,12 +72,30 @@ inline void readSource(PanelData::Source &s, const uint8_t *p, size_t n) {
   });
 }
 
+// One circuit's details: 1 its 240 V pair, 2 breaker amps, 3 icon, 4 name, 5 to 8 counters and state. The panel cuts its list into messages
+// anywhere, even in the middle of a circuit, so each part is kept on its own. It writes zeros out, so a part that's missing just isn't in this piece.
+inline void readInfo(PanelData::Info &o, const uint8_t *p, size_t n) {
+  each(p, n, [&](const Field &g) {
+    if (g.num == 1 && g.type == 2) { if (g.n > sizeof o.split) { o.odd = true; return; } memcpy(o.split, g.p, g.n); o.splitLen = g.n; }
+    else if (g.num == 2 && g.type == 0) o.amps = g.val > 65535 ? 65535 : g.val;
+    else if (g.num == 3 && g.type == 0) o.icon = g.val > 65535 ? 65535 : g.val;
+    else if (g.num == 4 && g.type == 2) { if (g.n > 32) o.odd = true; }
+    else { if (g.num < 5 || g.num > 8) o.odd = true; return; }   // something we don't know, so it must not be sent back
+    if (!++o.heard[g.num - 1]) o.heard[g.num - 1] = 1;
+  });
+}
+inline bool wholeInfo(const PanelData::Info &o) { return o.heard[0] && o.heard[1] && o.heard[2] && o.heard[3] && !o.odd; }
+inline bool newerInfo(const PanelData::Info &o, const PanelData::Info &old) { for (int k = 0; k < 4; k++) if (o.heard[k] == old.heard[k]) return false; return true; }   // every part heard again
+inline bool sameInfo(const PanelData::Info &a, const PanelData::Info &b) {
+  return a.splitLen == b.splitLen && !memcmp(a.split, b.split, a.splitLen) && a.amps == b.amps && a.icon == b.icon && a.odd == b.odd;
+}
+
 // State and settings. Each message carries only a part, so nothing missing gets cleared.
 inline void readPush(PanelData &d, const uint8_t *p, size_t n) {
   each(p, n, [&](const Field &a) {
     if (a.num == 9) d.powerSta = a.val;
     if (a.num == 63) d.reserve = a.val;
-    if (a.type == 0) { if (a.num == 5) d.eps = a.val ? 1 : 0; if (a.num == 6) d.chargeMax = a.val; if (a.num == 7) d.chargeW = a.val; if (a.num == 61) d.mode = a.val;
+    if (a.type == 0) { if (a.num == 5) d.eps = a.val ? 1 : 0; if (a.num == 6) d.chargeMax = a.val; if (a.num == 7) d.chargeW = a.val; if (a.num == 10) d.mainA = a.val > 1000 ? 1000 : a.val; if (a.num == 61) d.mode = a.val;
       if (a.num == 11) d.genSet = a.val ? 1 : 0; if (a.num == 12) d.genW = a.val > 65000 ? 65000 : a.val; if (a.num == 70) d.genType = a.val & 127; if (a.num == 71) d.genMax = a.val > 65000 ? 65000 : a.val; }
     if (a.type != 2) return;
     if (a.num == 30) {   // LoadStrategyCfg: one entry per circuit, in order. Taken only when all 12 are there.
@@ -101,7 +122,7 @@ inline void readPush(PanelData &d, const uint8_t *p, size_t n) {
           if (g.num == 1) each(g.p, g.n, [&](const Field &s) { if (s.num == 2) d.link[i] = s.val; });
           if (g.num == 2) d.amps[i] = g.val;
           if (g.num == 4) { size_t k = g.n < 32 ? g.n : 32; memcpy(d.name[i], g.p, k); d.name[i][k] = 0; }
-        }); }
+        }); readInfo(d.info[i], f.p, f.n); }
         if (f.num >= 90 && f.num <= 101) each(f.p, f.n, [&](const Field &g) { if (g.num == 1) d.on[f.num - 90] = g.val; });
       });
     });
@@ -121,6 +142,29 @@ inline size_t switchMessage(int circuit, int link, bool on, uint8_t *out) {
   }
   size_t k = 0;
   out[k++] = 0x8A; out[k++] = 0x05; out[k++] = n + 2; out[k++] = 0x0A; out[k++] = n;
+  memcpy(out + k, in, n);
+  return k + n;
+}
+
+// A new name for one circuit. Only the name differs from what the panel sent; its breaker size, 240 V pairing and icon go along
+// unchanged, in case the panel takes the entry as a whole. Each half of a pair has its own name. out: 64 bytes. 0 = refused.
+inline bool nameOk(const char *s) {
+  size_t n = strlen(s); if (n < 1 || n > 30 || s[0] == ' ' || s[n - 1] == ' ') return false;
+  for (; *s; s++) if (*s < 32 || *s > 126) return false;
+  return true;
+}
+inline size_t nameMessage(const PanelData &d, int circuit, const char *text, uint8_t *out) {
+  if (circuit < 1 || circuit > 12 || !nameOk(text)) return 0;
+  const PanelData::Info &o = d.info[circuit - 1];
+  if (!wholeInfo(o) || !o.amps || o.amps > 127 || o.icon > 127 || !d.name[circuit - 1][0]) return 0;
+  uint8_t in[56]; size_t n = 0, len = strlen(text), k = 0;
+  in[n++] = 0x0A; in[n++] = o.splitLen; memcpy(in + n, o.split, o.splitLen); n += o.splitLen;
+  in[n++] = 0x10; in[n++] = o.amps;
+  in[n++] = 0x18; in[n++] = o.icon;
+  in[n++] = 0x22; in[n++] = len; memcpy(in + n, text, len); n += len;
+  uint32_t key = (29 + circuit) << 3 | 2;   // circuit 1 is field 30
+  out[k++] = 0x8A; out[k++] = 0x05; out[k++] = n + 5; out[k++] = 0x0A; out[k++] = n + 3;
+  out[k++] = (key & 127) | 128; out[k++] = key >> 7; out[k++] = n;
   memcpy(out + k, in, n);
   return k + n;
 }
@@ -200,12 +244,13 @@ struct __attribute__((packed)) Wire {
   int8_t mode, eps; uint8_t chargeMax; uint16_t chargeW;   // new in version 2
   uint8_t midLow, prio[12];   // new in version 3; version 4 has the same layout and means the board can set the charging power and limit
   uint16_t genW, genMax; int8_t genType, genSet; uint8_t odd;   // new in version 5; 65535 and -1 = not heard
+  uint16_t mainA;   // new in version 6, which also means the board can rename circuits
 };
 static_assert(sizeof(Wire) <= 170, "must fit one radio message");
 inline int16_t clip(float v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : (int16_t)(v < 0 ? v - .5f : v + .5f); }
 inline size_t pack(const PanelData &d, uint32_t ageS, int bt, uint32_t heap, uint8_t *out) {
   Wire w = {};
-  w.version = 5; w.genW = d.genW; w.genMax = d.genMax; w.genType = d.genType; w.genSet = d.genSet; w.odd = d.prioOdd; w.midLow = d.midLow; memcpy(w.prio, d.prio, 12); w.mode = d.mode; w.eps = d.eps; w.chargeMax = d.chargeMax; w.chargeW = d.chargeW; w.age = ageS > 255 ? 255 : ageS; w.heapK = heap / 1024 > 255 ? 255 : heap / 1024; w.bt = bt; w.powerSta = d.powerSta; w.gridSta = d.gridSta; w.gridV = d.gridV; w.soc = d.soc;
+  w.version = 6; w.mainA = d.mainA; w.genW = d.genW; w.genMax = d.genMax; w.genType = d.genType; w.genSet = d.genSet; w.odd = d.prioOdd; w.midLow = d.midLow; memcpy(w.prio, d.prio, 12); w.mode = d.mode; w.eps = d.eps; w.chargeMax = d.chargeMax; w.chargeW = d.chargeW; w.age = ageS > 255 ? 255 : ageS; w.heapK = heap / 1024 > 255 ? 255 : heap / 1024; w.bt = bt; w.powerSta = d.powerSta; w.gridSta = d.gridSta; w.gridV = d.gridV; w.soc = d.soc;
   w.reserve = d.reserve; w.gridW = clip(d.gridW); w.useW = clip(d.useW); w.leftMin = d.leftMin;
   for (int i = 0; i < 12; i++) { w.on[i] = d.on[i]; w.w[i] = clip(d.watts[i]); }
   for (int i = 0; i < 3; i++) {

@@ -18,6 +18,11 @@ inline int switchOf(int reg) { for (int i = 0; i < 5; i++) if (SWITCH_REGS[i] ==
 inline int packExtras(int ecoAc, int ecoDc, int screen) { auto f = [](int v, int most) { return v >= 0 && v <= most ? v + 1 : 0; }; return f(ecoAc, 1) + 3 * f(ecoDc, 1) + 9 * f(screen, 8); }
 inline bool ampsOk(int v) { return v >= 1 && v <= 12; }
 inline bool rangeOk(int low, int high) { return low >= 10 && high <= 100 && high - low >= 5; }
+// Nobody watches a unit on solar once the hub is silent this long, so its board puts it back on the grid.
+constexpr uint32_t HUB_SILENT_MS = 600000;
+inline bool leaveSolar(int mode, uint32_t silentMs) { return mode == 2 && silentMs > HUB_SILENT_MS; }
+// The low limit that goes with the grid mode: nearly full, and always 5 below the high one. 0 = leave it, the high one isn't known. Same as own_low in lora_hub.py.
+inline int gridLow(int high) { return high < 15 || high > 100 ? 0 : high - 5 > 95 ? 95 : high - 5; }
 // Which settings the hub may ask to see (function 3, reading only). Left out: 2200-2206, probably the app's passcode, and 12000-12999, Wi-Fi details.
 inline bool readOk(int from, int count) {
   int to = from + count - 1;

@@ -58,3 +58,24 @@ want = [[int(c.load_is_enable), c.load_priority, int(bool(c.load_priority_type))
 assert got["prio"] == want and got["mid"] == s.LoadStrategyCfg.mid_priority_ch_discharge_low, (got["prio"], want)
 print("priority list tests pass", got["prio"], got["mid"])
 print("mode and reserve message tests pass", got["mode"], got["eps"], got["reserve"], got["cmax"], got["cw"])
+# A new name must change nothing else: the message is byte for byte what the original library writes for the panel's own entry with another name
+whole = p.ProtoPushAndSet(); whole.load_incre_info.CopyFrom(s.load_incre_info); text = "New name 12"
+full = whole.SerializeToString().hex()
+for n in range(1, 13):
+    m = p.ProtoPushAndSet(); x = getattr(m.load_incre_info.hall1_incre_info, f"ch{n}_info"); x.CopyFrom(getattr(hall, f"ch{n}_info"))
+    for f in ("load_rly_cnt", "history_ch_watt_max", "load_sta", "ctrl_mode"): x.ClearField(f)
+    x.ch_name = text.encode() if isinstance(x.ch_name, bytes) else text
+    mine = subprocess.run([sys.argv[2], "name", str(n), text, full], capture_output=True, text=True, check=True).stdout
+    assert mine == m.SerializeToString(deterministic=True).hex() + f" {text} 1 1", (n, mine, m.SerializeToString().hex())
+for bad in ("", " a", "a ", "x" * 31, "caf\u00e9", "a\nb"): assert subprocess.run([sys.argv[2], "name", "11", bad, full], capture_output=True, text=True).stdout == "refused", bad
+assert subprocess.run([sys.argv[2], "name", "11", text, "00"], capture_output=True, text=True).stdout == "refused", "nothing heard from the panel yet"
+# the panel cuts its list anywhere, even inside a circuit: with only part of the messages, a rename is either refused or complete
+raw, right, no, yes = [r[8] for r in log if r[5] == 32], {}, 0, 0
+for n in range(1, 13): right[n] = subprocess.run([sys.argv[2], "name", str(n), text, *raw], capture_output=True, text=True, check=True).stdout; assert right[n].endswith(f" {text} 1 1"), n
+for a in range(len(raw)):
+    for b in range(a + 1, len(raw) + 1):
+        for n in range(1, 13):
+            r = subprocess.run([sys.argv[2], "name", str(n), text, *raw[a:b]], capture_output=True, text=True, check=True).stdout
+            assert r in ("refused", right[n]), (a, b, n, r); no += r == "refused"; yes += r != "refused"
+assert no and yes; print("pieces of the list:", no, "refused,", yes, "complete")
+print("rename message tests pass")

@@ -9,13 +9,13 @@ See and control your EcoFlow and Bluetti home batteries from your own web page, 
 **Unofficial, not made or supported by EcoFlow or BLUETTI. It switches real household power. Read [Safety](#safety) first and use it at your own risk.**
 
 ## Features
-**Overview.** Every battery, every circuit and what the house is using, live on one page. Turn circuits on and off with a tap.
+**Overview.** Every battery, every circuit and what the house is using, live on one page. See how much comes from the grid, solar and batteries, and tap a bar to see how it's worked out. Turn circuits on and off with a tap.
 
 **Map.** See where the power flows, from the grid, solar or generator, through the panel, to each battery and what it runs. Tap anything on it for details and settings. A second view shows the radio boards and their signal.
 
 ![The map](images/map.png)
 
-**History.** Battery levels and house use over time, every past power outage, and a log of what was switched.
+**History.** Energy used each day, what it cost and what solar saved, totals for each circuit, battery levels and house use over time, every past power outage, and a log of what was switched.
 
 ![History](images/history.png)
 
@@ -27,7 +27,11 @@ See and control your EcoFlow and Bluetti home batteries from your own web page, 
 
 ![Blackout mode](images/blackout.png)
 
-**Automatic mode for solar (Bluetti).** Can switch a battery to solar priority when there's enough sun, and back when there isn't. Off unless you turn it on.
+**Automatic mode for solar (Bluetti).** Can switch a battery to solar priority when there's enough sun, and back when there isn't. Off unless you turn it on. If the Pi stops, the boards put those batteries back on the grid after 10 minutes.
+
+**Sun forecast (optional).** Enter your location and solar panels in Settings to see how much sun, and about how much solar power, to expect today and tomorrow. It's only shown and doesn't control anything.
+
+**Your names.** Rename batteries and circuits from the page. Circuit names are saved in the Smart Home Panel.
 
 **Private.** Runs in your home, behind a password, with encrypted radio messages. It works on a phone too:
 
@@ -113,7 +117,7 @@ To open the setup again, for another battery or a replacement board: `~/pw/bin/p
 - Keep the vendor's app until you trust this. Don't unbind or reset a Smart Home Panel: Grid Keeper signs in with the ID of the account it belongs to.
 - A vendor firmware update can break the connection. Update one unit at a time and check the page after each.
 
-**What goes online:** the installer downloads its parts, and if you have EcoFlow units, the setup signs in to EcoFlow once for your account's ID number. Your password isn't saved. After that, nothing is sent to anyone.
+**What goes online:** the installer downloads its parts, and if you have EcoFlow units, the setup signs in to EcoFlow once for your account's ID number. Your password isn't saved. After that, nothing is sent to anyone, unless you turn on the sun forecast: then the Pi asks [Open-Meteo](https://open-meteo.com) once an hour, and sends only your position, rounded to several miles. The town or ZIP code you type is sent once, to find that position. Weather data by Open-Meteo.com (CC BY 4.0), places by GeoNames.
 
 ## Cutting off the vendor cloud (optional)
 Grid Keeper doesn't need it. Once everything works for you:
@@ -140,7 +144,7 @@ Set the frequency, bandwidth and power in `lora/include/link.h` to what's legal 
 
 <details><summary>Android app (optional)</summary>
 
-The page works in any browser. The app adds alerts. Put your hub's `~/.power-hub/tls.crt` in `app/res/raw/hub.crt` and its address in `app/res/values/values.xml`, get the two AndroidX jars `build.sh` names (`webkit`, `core`) into `app/lib` and the Android SDK into `~/Android`, then `./build.sh 1`. The phone version adds a WireGuard tunnel you set up on your own router.
+The page works in any browser. The app adds alerts. Put your hub's `~/.power-hub/tls.crt` in `app/res/raw/hub.crt` and its address in `app/res/values/values.xml`, get the two AndroidX jars `build.sh` names (`webkit`, `core`) into `app/lib` and the Android SDK into `~/Android`, then `./build.sh 1`. The phone version adds a WireGuard tunnel you set up on your own router. For later versions, `./publish.sh` puts them on the Pi (set up `power-hub` as its SSH name first) and the app offers the update at home. Keep the `signing` folder safe: updates only install when signed with the same key.
 </details>
 
 <details><summary>Tests</summary>

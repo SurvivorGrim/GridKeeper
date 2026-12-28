@@ -14,7 +14,7 @@ Preferences prefs;
 // The Pi only sends a file to a node if it finds this text in it.
 const char *MARK = "POWERNODE:" ARDUINO_BOARD;
 uint8_t key[16], id = 0, buf[256];
-uint32_t boot, ctr = 0, acked = 0, sent = 0, lastSend = 0, wait = 0, lastAck = 0, hubBoot = 0, hubCtr = 0;
+uint32_t boot, ctr = 0, acked = 0, sent = 0, lastSend = 0, wait = 0, hubBoot = 0, hubCtr = 0; volatile uint32_t lastAck = 0;
 float rssi = 0, snr = 0;
 // While the hub sends an update to another node, readings wait for its pause. One that gets no answer is sent again, twice at most.
 uint32_t holdAt = 0, holdFor = 0, retry = 0; int tries = 0; bool awaiting = false;
@@ -29,13 +29,14 @@ constexpr bool cycleTest = false;
 #endif
 
 // A switch command from the hub. Each has its own number: a repeat only gets the same answer again, never a second action.
-enum : uint8_t { CMD_NONE = 0, CMD_SENT = 1, CMD_DONE = 2, CMD_UNSURE = 3, CMD_NO_LINK = 10, CMD_NOT_READY = 11, CMD_TOO_OLD = 12, CMD_KEPT = 13 };
-enum : uint8_t { OP_CIRCUIT = 1, OP_CHARGE = 2, OP_MODE = 3, OP_RANGE = 4, OP_PANEL_MODE = 5, OP_RESERVE = 6, OP_SPEED = 7, OP_AMPS = 8, OP_CHARGE_POWER = 9, OP_CHARGE_LIMIT = 10, OP_PRIORITY = 11, OP_GEN = 12, OP_GEN_MAX = 13, OP_SWITCH = 14 };
+enum : uint8_t { CMD_NONE = 0, CMD_SENT = 1, CMD_DONE = 2, CMD_UNSURE = 3, CMD_NO_LINK = 10, CMD_NOT_READY = 11, CMD_TOO_OLD = 12, CMD_KEPT = 13, CMD_DIFFERS = 14 };
+enum : uint8_t { OP_CIRCUIT = 1, OP_CHARGE = 2, OP_MODE = 3, OP_RANGE = 4, OP_PANEL_MODE = 5, OP_RESERVE = 6, OP_SPEED = 7, OP_AMPS = 8, OP_CHARGE_POWER = 9, OP_CHARGE_LIMIT = 10, OP_PRIORITY = 11, OP_GEN = 12, OP_GEN_MAX = 13, OP_SWITCH = 14, OP_NAME = 15 };
 // OP_CHARGE: circuit is the source (1 to 3). OP_MODE: want is a Bluetti's working mode, circuit the low limit that goes with it (0 = leave it). OP_RANGE: circuit is its low limit, want the high one.
 // OP_PANEL_MODE: want is 0 for backup with EPS, 2 for self-powered. OP_RESERVE: want is the percentage. OP_SPEED: want is a Bluetti's charging speed. OP_AMPS: want is its grid input current, circuit where that model keeps it: 0 AMPS_REG, 1 AMPS2_REG.
 // OP_CHARGE_POWER: want is the panel's grid charging power in hundreds of watts. OP_CHARGE_LIMIT: want is the percentage it stops at.
 // OP_PRIORITY: want is the circuit's group in the outage list. OP_GEN, OP_GEN_MAX: want is the generator's battery charging power or its most, in hundreds of watts.
 // OP_SWITCH: circuit says which of a Bluetti's SWITCH_REGS, want is its new value.
+// OP_NAME has a message of its own (type 0x8A): circuit is the one to rename, cmdText its new name.
 struct Command { uint32_t id = 0; uint8_t op = 0, circuit = 0, want = 0; };
 struct __attribute__((packed)) CommandMsg { uint32_t boot, id, utc; uint8_t op, circuit, want; };
 Command cmd; volatile uint8_t cmdStatus = CMD_NONE; volatile bool cmdNew = false, readNow = false, live = false;
@@ -81,6 +82,20 @@ void runSetting(BluettiData &d) {
   cmdStatus = done ? CMD_DONE : CMD_KEPT;
 }
 
+// Hub silent for 10 minutes while the unit is on solar: back to the grid, so it doesn't stay there unwatched.
+// Only this one change, only in this direction. Tried again every minute until the unit reports it.
+void runFallback(BluettiData &d) {
+  static uint32_t tried = 0;
+  uint32_t last = lastAck, silent = millis() - last;   // in this order: a message arriving in between must not look like a silence of 49 days
+  if (cmdNew || !leaveSolar(d.mode, silent) || (tried && millis() - tried < 60000)) return;
+  tried = millis();
+  if (int low = gridLow(d.high)) { bluetti::writeSetting(LOW_REG, low); delay(300); }
+  bluetti::writeSetting(MODE_REG, 1); delay(500);
+  uint16_t v[1]; if (!bluetti::readRegs(MODE_REG, 1, v)) return;
+  d.mode = v[0]; portENTER_CRITICAL(&mux); shared.mode = d.mode; portEXIT_CRITICAL(&mux);
+  Serial.printf("hub silent: grid mode %s\n", v[0] == 1 ? "set" : "not confirmed");
+}
+
 // The hub can ask to see a block of the unit's settings. Reading only; nothing here can change one.
 struct __attribute__((packed)) ReadMsg { uint32_t boot; uint16_t from; uint8_t count; };
 struct __attribute__((packed)) ReadReply { uint16_t from; uint8_t count, ok; uint16_t v[40]; };
@@ -101,7 +116,7 @@ void unitTask(void *) {
       BluettiData d; int misses = 0, good = 0; uint32_t began = millis();
       while (bluetti::client->isConnected() && misses < (good ? 3 : 1) && !(cycleTest && good)) {
         if (bluetti::poll(d)) { misses = 0; if (!good++) Serial.printf("first reading %lu ms\n", millis() - began); portENTER_CRITICAL(&mux); shared = d; portEXIT_CRITICAL(&mux); } else misses++;
-        if (!cycleTest) for (int i = 0; i < 25; i++) { if (good) { runSetting(d); runRead(); } delay(200); }
+        if (!cycleTest) for (int i = 0; i < 25; i++) { if (good) { runSetting(d); runRead(); runFallback(d); } delay(200); }
       }
       if (!good) Serial.println("SILENT SESSION");
       if (cmdStatus == CMD_SENT) cmdStatus = cmdNew ? CMD_NO_LINK : CMD_UNSURE;
@@ -116,15 +131,16 @@ void unitTask(void *) {
 }
 
 #ifdef WITH_PANEL
-PanelData panelShared; String user; bool isPanel = false;
+PanelData panelShared; String user; bool isPanel = false; char cmdText[33] = {}; volatile bool namesNow = false;
 void runCommand(const PanelData &d) {
-  static uint32_t at = 0; static bool eps = false; static uint8_t list[12];
+  static uint32_t at = 0; static bool eps = false; static uint8_t list[12]; static PanelData::Info was[12], then[12]; static uint8_t asked = 0;
   if (cmdStatus != CMD_SENT) return;
   int i = cmd.circuit - 1, l = cmd.op == OP_CIRCUIT ? d.link[i] : 0;
   if (cmdNew) {
     cmdNew = false; at = millis(); eps = false;
     if (at - cmdTaken > 3000) { cmdStatus = CMD_NO_LINK; return; }   // never act late
-    bool sent = cmd.op == OP_CIRCUIT ? ecoflow::switchCircuit(cmd.circuit, l, cmd.want) : cmd.op == OP_CHARGE ? ecoflow::forceCharge(cmd.circuit, cmd.want)
+    if (cmd.op == OP_NAME) { asked = 0; memcpy(was, d.info, sizeof was); }
+    bool sent = cmd.op == OP_NAME ? ecoflow::setName(d, cmd.circuit, cmdText) : cmd.op == OP_CIRCUIT ? ecoflow::switchCircuit(cmd.circuit, l, cmd.want) : cmd.op == OP_CHARGE ? ecoflow::forceCharge(cmd.circuit, cmd.want)
               : cmd.op == OP_RESERVE ? ecoflow::setReserve(cmd.want) : cmd.op == OP_CHARGE_POWER ? ecoflow::setNumber(panel::chargePowerMessage, cmd.want)
               : cmd.op == OP_CHARGE_LIMIT ? ecoflow::setNumber(panel::chargeLimitMessage, cmd.want)
               : cmd.op == OP_GEN ? ecoflow::setNumber(panel::genMessage, cmd.want) : cmd.op == OP_GEN_MAX ? ecoflow::setNumber(panel::genMaxMessage, cmd.want)
@@ -132,6 +148,17 @@ void runCommand(const PanelData &d) {
     if (!sent) { cmdStatus = CMD_UNSURE; return; }
   }
   if (cmd.op == OP_PANEL_MODE && !cmd.want && !eps && d.mode == 0 && d.eps != 1 && millis() - at > 1500) { eps = true; ecoflow::config(panel::epsOnMessage); }
+  if (cmd.op == OP_NAME) {   // judged only by a whole new entry from the panel, asked for after the change: the new name, and everything else as it was
+    uint32_t t = millis() - at;
+    if (!asked) { if (t > 2000) { asked = 1; memcpy(then, d.info, sizeof then); ecoflow::askAll(); } return; }
+    if (asked < 5 && t > 2000 + asked * 4000u) { asked++; ecoflow::askAll(); }   // the answer sometimes stays away or comes in part: ask again at 6, 10, 14 and 18 seconds
+    int pair = d.link[i]; bool fresh = true, named = !strcmp(d.name[i], cmdText), same = true;
+    for (int c : {i, pair - 1}) if (c >= 0 && c < 12) { fresh &= panel::newerInfo(d.info[c], then[c]); same &= panel::sameInfo(d.info[c], was[c]); }
+    if (fresh && !same) { namesNow = true; cmdStatus = CMD_DIFFERS; }
+    else if (fresh && named) { namesNow = true; cmdStatus = CMD_DONE; }
+    else if (t > 21000) { namesNow = true; cmdStatus = fresh ? CMD_KEPT : CMD_UNSURE; }
+    return;
+  }
   bool done = cmd.op == OP_CIRCUIT ? d.on[i] == cmd.want && (!l || d.on[l - 1] == cmd.want) : cmd.op == OP_CHARGE ? d.src[i].force == cmd.want + 1
             : cmd.op == OP_RESERVE ? d.reserve == cmd.want : cmd.op == OP_CHARGE_POWER ? d.chargeW == cmd.want * 100 : cmd.op == OP_CHARGE_LIMIT ? d.chargeMax == cmd.want
             : cmd.op == OP_GEN ? d.genW == cmd.want * 100 : cmd.op == OP_GEN_MAX ? d.genMax == cmd.want * 100 : cmd.op == OP_PRIORITY ? !memcmp(d.prio, list, 12) : d.mode == cmd.want && d.eps == (cmd.want ? 0 : 1);   // what the panel itself reports
@@ -340,6 +367,27 @@ void takeCommand(const uint8_t *msg) {
 #endif
 }
 
+#ifdef WITH_PANEL
+// A new name for a circuit: like CommandMsg, with the text behind it.
+struct __attribute__((packed)) NameMsg { uint32_t boot, id, utc; uint8_t circuit; };
+void takeName(const uint8_t *msg, size_t n) {
+  NameMsg m; memcpy(&m, msg, sizeof m); size_t len = n - sizeof m;
+  if (!isPanel || m.boot != boot || !m.id || len < 1 || len > 30) return;
+  if (m.id == cmd.id) return sendResult();
+  if (cmdStatus == CMD_SENT || m.id < cmd.id) return;
+  static PanelData pd; portENTER_CRITICAL(&mux); pd = panelShared; portEXIT_CRITICAL(&mux);
+  char text[33] = {}; memcpy(text, msg + sizeof m, len); uint8_t ignored[128];
+  cmd.id = m.id; cmd.op = OP_NAME; cmd.circuit = m.circuit; cmd.want = 0;
+  int32_t late = ecoflow::utc() - m.utc;
+  if (!ecoflow::haveTime() || late > 15 || late < -15) cmdStatus = CMD_TOO_OLD;
+  else if (!live || !pd.at || millis() - pd.at > 20000) cmdStatus = CMD_NO_LINK;
+  else if (strlen(text) != len || !panel::nameMessage(pd, m.circuit, text, ignored)) cmdStatus = CMD_NOT_READY;
+  else { memcpy(cmdText, text, sizeof text); cmdTaken = millis(); cmdNew = true; cmdStatus = CMD_SENT; }
+  Serial.printf("rename %u: circuit %d, status %d\n", cmd.id, cmd.circuit, cmdStatus);
+  sendResult();
+}
+#endif
+
 void loop() {
   while (Serial.available()) {
     char c = Serial.read();
@@ -364,6 +412,9 @@ void loop() {
 #endif
     if (m >= 0) lastAck = millis();
     if (m == sizeof(CommandMsg) && buf[3] == 0x88) takeCommand(msg);
+#ifdef WITH_PANEL
+    if (m > (int)sizeof(NameMsg) && buf[3] == 0x8A) takeName(msg, m);
+#endif
     if (m == sizeof(ReadMsg) && buf[3] == 0x89 && lookState == 0 && d.valid && millis() - d.at < 20000) {
       ReadMsg r; memcpy(&r, msg, sizeof r);
       if (r.boot == boot && readOk(r.from, r.count)) { look.from = r.from; look.count = r.count; lookState = 1; }
@@ -393,7 +444,7 @@ void loop() {
     if (n) linkSend(buf, n, 20);
   }
   static uint8_t told = CMD_NONE;
-  if (cmdStatus != told) { told = cmdStatus; if (told == CMD_DONE || told == CMD_UNSURE || told == CMD_KEPT || (told == CMD_NO_LINK && cmdTaken)) { sendResult(); readNow = true; lastSend = millis(); wait = 150; } }
+  if (cmdStatus != told) { told = cmdStatus; if (told == CMD_DONE || told == CMD_UNSURE || told == CMD_KEPT || told == CMD_DIFFERS || (told == CMD_NO_LINK && cmdTaken)) { sendResult(); readNow = true; lastSend = millis(); wait = 150; } }
   if (lean && millis() > 300000 && !ota::active()) ESP.restart();
   ota::check(lastAck && millis() - lastAck < 15000);
   uint32_t since = millis() - lastSend, due = awaiting && tries < 2 ? min(wait, retry) : wait;
@@ -409,6 +460,7 @@ void loop() {
       // Names rarely change, so they go out at the start and then every half hour, one part per turn.
       bool all = true; for (int i = 0; i < 12; i++) if (!pd.name[i][0]) all = false;
       static bool turn = false; turn = !turn;
+      if (namesNow) { namesNow = false; names = 0; namesAt = 0; }   // a circuit was renamed
       if (turn && !readNow && all && (names || !namesAt || millis() - namesAt > 1800000)) {
         size_t k; names = panel::packNames(pd, names, msg, 165, k); m = k; kind = 4; namesAt = millis();
         wait = 3000;

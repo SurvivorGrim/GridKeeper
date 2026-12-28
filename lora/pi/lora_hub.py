@@ -64,17 +64,22 @@ def database():
         db.execute("alter table history add column din real"); db.execute("alter table history add column dout real")
     db.execute("create index if not exists sun on history(node, ts) where din > 10")
     db.execute("create table if not exists commands(id integer primary key autoincrement, ts real, node integer, circuit integer, want integer, name text, status text, text text, done real)")
+    if "arg" not in [c[1] for c in db.execute("pragma table_info(commands)")]: db.execute("alter table commands add column arg text")   # a circuit's new name
     db.execute("create table if not exists outages(id integer primary key autoincrement, start real, end real, soc0 real, soc1 real)")
     db.execute("create table if not exists outage_log(outage integer, ts real, node integer, data text)"); db.execute("create index if not exists outage_rows on outage_log(outage, ts)")
     db.execute("create table if not exists auto(node integer primary key, enabled integer, text text)")
+    db.execute("create table if not exists ranges(node integer primary key, lo integer, hi integer)")   # what was chosen on the page; the unit's own limits follow from it
+    db.execute("create table if not exists room(node integer primary key, hi integer)")   # the high level that was chosen, while automatic mode holds grid charging below it
+    db.execute("create table if not exists day_wh(day integer, what integer, wh real, primary key(day, what))")   # see count_day
     return db
 
 def remember(db, node, d, now):
     """One reading a minute, kept for 90 days. Only fresh ones."""
     if not isinstance(d, dict) or d.get("soc") is None or d.get("age", 0) > 60: return
+    pv = sum(s["pvl"] + s["pvh"] for s in d["src"]) if d.get("panel") else None   # solar or generator into the Delta Pro Ultra: kept in din, not part of pin
     if d.get("panel"): d = {"soc": d["soc"], "ai": d["gw"], "di": 0, "ao": d["uw"], "do": 0}
     with db:
-        db.execute("insert or replace into history(node, ts, soc, pin, pout, din, dout) values(?,?,?,?,?,?,?)", (node, int(now // 60 * 60), d["soc"], d["ai"] + d["di"], d["ao"] + d["do"], d["di"], d["do"]))
+        db.execute("insert or replace into history(node, ts, soc, pin, pout, din, dout) values(?,?,?,?,?,?,?)", (node, int(now // 60 * 60), d["soc"], d["ai"] + d["di"], d["ao"] + d["do"], d["di"] if pv is None else pv, d["do"]))
         db.execute("delete from history where ts < ?", (now - 90 * 86400,))
 
 PANEL = struct.Struct("<BBBbbbBbBhhH12b12h" + "BBBhhhh" * 3)   # layout: Wire in include/panel.h
@@ -85,19 +90,47 @@ PRIO = struct.Struct("<B12B")   # added in version 3: the outage priority list
 def panel(msg, names):
     """The Smart Home Panel's readings as the dashboard wants them. names: 12 entries of [linked circuit, amps, name]."""
     v = PANEL.unpack(msg[:PANEL.size])
-    if v[0] not in (1, 2, 3, 4, 5): raise ValueError("unknown panel message")
+    if v[0] not in (1, 2, 3, 4, 5, 6): raise ValueError("unknown panel message")
     on, watts = v[12:24], v[24:36]
     src = [dict(zip(("flags", "soc", "ctrl", "out", "in", "pvl", "pvh"), v[36 + 7 * i:43 + 7 * i])) for i in range(3)]
     for s in src: s["force"], s["ctrl"] = {1: 0, 2: 1}.get(s["ctrl"] >> 4), s["ctrl"] & 15   # charging from the grid on request; None = not known
     mode, eps, cmax, cw = EXTRA.unpack_from(msg, PANEL.size) if v[0] >= 2 else (-1, -1, 0, 0)
     mid, *prio = PRIO.unpack_from(msg, PANEL.size + EXTRA.size) if v[0] >= 3 else [0] * 13
     gw, gmax, gtype, gset, odd = GEN.unpack_from(msg, PANEL.size + EXTRA.size + PRIO.size) if v[0] >= 5 else (65535, 65535, -1, -1, 0)
+    main, = struct.unpack_from("<H", msg, PANEL.size + EXTRA.size + PRIO.size + GEN.size) if v[0] >= 6 else (65535,)
     known = lambda x: x if x not in (65535, -1) else None
     # [switched on, place in the list, has a type] for each circuit; None = the panel hasn't sent the list
     prio = [[p >> 7, p & 63, p >> 6 & 1] for p in prio] if any(prio) else None
-    return {"panel": 1, "ver": v[0], "gen": {"w": known(gw), "max": known(gmax), "type": known(gtype), "set": known(gset)}, "odd": odd, "mode": mode if mode >= 0 else None, "eps": eps if eps >= 0 else None, "cmax": cmax, "cw": cw, "age": v[1], "heap": v[2], "bt": v[3], "psta": v[4], "gsta": v[5], "gv": v[6], "soc": v[7] if v[7] >= 0 else None, "reserve": v[8],
+    return {"panel": 1, "ver": v[0], "gen": {"w": known(gw), "max": known(gmax), "type": known(gtype), "set": known(gset)}, "odd": odd, "main": known(main), "mode": mode if mode >= 0 else None, "eps": eps if eps >= 0 else None, "cmax": cmax, "cw": cw, "age": v[1], "heap": v[2], "bt": v[3], "psta": v[4], "gsta": v[5], "gv": v[6], "soc": v[7] if v[7] >= 0 else None, "reserve": v[8],
             "gw": v[9], "uw": v[10], "left": v[11], "src": src, "prio": prio, "mid": mid,
             "c": [{"n": i + 1, "on": on[i], "w": watts[i], "link": names[i][0], "amps": names[i][1], "name": names[i][2]} for i in range(12)]}
+
+def new_names(names, renamed):
+    """Puts names the panel just confirmed into the list right away: the board takes up to a minute to send its whole list again. True if anything changed."""
+    changed = False
+    while renamed:
+        node, n, text = renamed.pop(0); known = names.get(str(node))
+        if known and known[n - 1][2] != text: known[n - 1][2] = text; changed = True
+    return changed
+
+def late_names(db, node, names):
+    """A rename without a final answer counts as done once the panel's own list shows the new name. A STOP stays."""
+    with db:
+        for i, n, text, new in db.execute("select id, want, text, arg from commands where id in (select max(id) from commands where circuit=-16 and node=? and ts>? group by want) and status='unsure'", (node, time.time() - 7200)).fetchall():
+            if not text.startswith("STOP") and names[n - 1][2] == new: db.execute("update commands set status='done', text=? where id=?", ("The panel shows the new name", i))
+
+def count_day(db, d, last, now):
+    """Adds the watt-hours since the last panel reading to the 5 minutes they belong to (day = when those start): what 1 to 12 = that circuit, -1 = a generator into the Delta Pro Ultra, 0 = seconds counted.
+    A gap of over 3 minutes isn't guessed. Returns the time to give as last with the next reading."""
+    if d.get("age", 99) > 60: return last
+    if last and 0 < now - last <= 180:
+        secs, day = now - last, int(now // 300 * 300)
+        add = {c["n"]: max(0, c["w"]) * secs / 3600 for c in d["c"] if c["on"] != 0}
+        if load("dpu.json", {"source": 1}).get("source", 0) == 0: add[-1] = sum(s["pvl"] + s["pvh"] for s in d["src"]) * secs / 3600
+        with db:
+            db.execute("delete from day_wh where day < ?", (now - 90 * 86400,))
+            db.executemany("insert into day_wh values(?,?,?) on conflict(day, what) do update set wh = wh + excluded.wh", [(day, 0, secs), *((day, k, v) for k, v in add.items() if v)])
+    return now
 
 def panel_names(msg, names):
     """Updates names from one part of the list. Returns True if anything changed."""
@@ -175,25 +208,46 @@ class Updater:
 
     def end(self, ok, text): self.result, self.text = ok, text
 
-UNIT = (-1, -2, -5, -6, -7, -14)   # requests for a Bluetti; the others go to the panel
+class Versions:
+    """Which software each board runs. A board answers an empty "what is missing?" with the start of its version's fingerprint; that changes nothing on it. Asked again after it restarts."""
+    def __init__(self, link): self.link, self.known, self.next, self.tried = link, load("boards.json", {}), 0, {}
+    def due(self, now):
+        if now < self.next: return []
+        self.next = now + 15
+        for n in sorted(self.link.nodes, key=lambda n: self.tried.get(n, -1e9)):   # one at a time, the one asked longest ago first
+            boot = self.link.seen.get(n, (0, 0))[0]
+            if boot and self.known.get(n, {}).get("boot") != boot and now - self.tried.get(n, -1e9) > 300: self.tried[n] = now; return [(int(n), Updater.POLL, b"")]
+        return []
+    def heard(self, node, msg):
+        if len(msg) != 48: return
+        new = {"id": msg[4:8].hex(), "boot": self.link.seen.get(str(node), (0, 0))[0]}
+        if self.known.get(str(node)) != new: self.known[str(node)] = new; save("boards.json", self.known)
+
+UNIT = (-1, -2, -5, -6, -7, -14, -15)   # requests for a Bluetti; the others go to the panel
 class Switcher:
     """Passes circuit switch requests from the dashboard to the board at the panel, one at a time, and records the outcome.
     A request is sent within seconds or not at all, and repeats carry the same number, so the board acts only once."""
     TEXT = {2: ("done", "Confirmed by the panel"), 3: ("unsure", "Sent, but the panel didn't confirm it. Check that it happened."),
             10: ("failed", "Not switched: the board has lost the panel's Bluetooth"), 11: ("failed", "Not switched: the panel hasn't sent the details yet"),
-            12: ("failed", "Not switched: the request arrived too late"), 13: ("failed", "Not switched: the panel kept its old setting")}
+            12: ("failed", "Not switched: the request arrived too late"), 13: ("failed", "Not switched: the panel kept its old setting"),
+            14: ("unsure", "STOP: the panel reports other details for this circuit than before. Check its breaker size and pairing in the EcoFlow app.")}
 
     def __init__(self, link, db):
-        self.link, self.db, self.cmd, self.look = link, db, None, 0
+        self.link, self.db, self.cmd, self.look, self.renamed = link, db, None, 0, []
         with db: db.execute("update commands set status='unsure', text='The hub restarted before this was confirmed. Check the circuit.' where status in ('new','sending')")
 
     def finish(self, status, text):
         c = self.cmd["circuit"]
+        if c == -16: text = text.replace("Not switched", "Not renamed").replace("may not have switched, so check the circuit", "may not have been renamed, so check the name").replace("Check the circuit.", "Check the name.")
+        if c == -16 and status == "done": self.renamed.append((self.cmd["node"], self.cmd["want"], self.cmd["arg"]))
+        if c == -16 and status == "unsure" and not text.startswith("STOP"): text = "Sent, but not confirmed yet. Checking the panel's list of names, which takes about a minute."
         if c < 0: text = text.replace("Check the circuit", "Check the setting")
         if c in UNIT: text = text.replace("the panel", "the unit")
         with self.db:
             self.db.execute("update commands set status=?, text=?, done=? where id=?", (status, text, time.time(), self.cmd["id"]))
             unit = self.link.nodes.get(str(self.cmd["node"]), {}).get("name")
+            if c == -2 and status == "done": self.db.execute("replace into ranges values(?,?,?)", (self.cmd["node"], self.cmd["want"] >> 8, self.cmd["want"] & 255))
+            if status == "done" and (c == -2 or c == -15 and self.cmd["want"] >> 8 == self.cmd["want"] & 255): self.db.execute("delete from room where node=?", (self.cmd["node"],))
             if c == -6 and unit == "Apex 300" and status == "done":   # its two limits are kept the same
                 self.db.execute("insert into commands(ts, node, circuit, want, name, status, text) values(?,?,-7,?,?,'new','')", (time.time(), self.cmd["node"], self.cmd["want"], f"{unit} charging limit to {self.cmd['want']}a"))
         print(f"switch {self.cmd['id']}: circuit {self.cmd['circuit']} to {self.cmd['want']}: {status}", flush=True)
@@ -202,9 +256,9 @@ class Switcher:
     def due(self, now, busy_node):
         if not self.cmd and now - self.look > .2:
             self.look = now
-            row = self.db.execute("select id, ts, node, circuit, want from commands where status='new' and circuit != -13 order by id limit 1").fetchone()
+            row = self.db.execute("select id, ts, node, circuit, want, arg from commands where status='new' and circuit != -13 order by id limit 1").fetchone()
             if row:
-                self.cmd = dict(zip(("id", "ts", "node", "circuit", "want"), row), start=now, next=now, heard=False)
+                self.cmd = dict(zip(("id", "ts", "node", "circuit", "want", "arg"), row), start=now, next=now, heard=False)
                 if not 0 <= time.time() - row[1] < 10: self.finish("failed", "Not switched: the request was too old"); return []
                 if row[3] not in UNIT and not self.link.nodes.get(str(row[2]), {}).get("setup"): self.finish("failed", "Not switched: that isn't the panel's board"); return []
                 if busy_node == row[2]: self.finish("failed", "Not switched: the panel's board is being updated"); return []
@@ -216,15 +270,19 @@ class Switcher:
             return []
         c["next"] = now + 1.8
         boot = self.link.seen.get(str(c["node"]), (0, 0))[0]
-        return [(c["node"], 8, struct.pack("<IIIBBB", boot, c["id"] & 0xFFFFFFFF, int(c["ts"]), *self.wire(c["circuit"], c["want"], self.link.nodes.get(str(c["node"]), {}).get("name"))))]   
+        if c["circuit"] == -16:   # a circuit's new name, stored in the panel: NameMsg in main.cpp
+            return [(c["node"], 10, struct.pack("<IIIB", boot, c["id"] & 0xFFFFFFFF, int(c["ts"]), c["want"]) + c["arg"].encode("ascii"))]
+        if "send" not in c: c["send"] = unit_want(self.db, c["node"], c["circuit"], c["want"])   # worked out once, so repeats are identical
+        return [(c["node"], 8, struct.pack("<IIIBBB", boot, c["id"] & 0xFFFFFFFF, int(c["ts"]), *self.wire(c["circuit"], c["send"], self.link.nodes.get(str(c["node"]), {}).get("name"))))]
 
     @staticmethod
     def wire(n, want, unit=None):
         """What the board gets: operation, circuit, want. Numbers up to 0 in the circuit column stand for other things."""
         if n > 0: return 1, n, want
         return {0: (2, 1, want),          # charge source 1 from the grid
-                -1: (3, LOWS.get(want, 0), want),   # a Bluetti's working mode, with its low limit
+                -1: (3, want >> 8 or LOWS.get(want, 0), want & 255),   # a Bluetti's working mode, with its low limit
                 -2: (4, want >> 8, want & 255),   # its charge range, low and high
+                -15: (4, want >> 8, want & 255),  # the same, asked by automatic mode itself: room for solar, or back to the chosen level
                 -3: (5, 0, want),         # the panel's mode: 0 backup with EPS, 2 self-powered
                 -4: (6, 0, want),         # backup reserve
                 -6: (8, int(unit in ("Elite 100 V2", "Apex 300")), want),   # a Bluetti's grid input current, in amps: setting 2272 on these two, 2214 on the Elite 200
@@ -266,54 +324,154 @@ class Reader:
         else: self.refused.append([start, count, "refused by the unit"])
         self.todo.pop(0); self.tries, self.next = 0, now + .3
 
-# The low battery limit each mode gets, in percent. In solar mode the unit pulls from the grid once it's down to that limit,
-# so at 95 it hardly used its solar (Apex 300). 80 also makes it recharge by itself if the hub or radio fails.
-LOWS = {1: 95, 2: 80}
-def mode_name(unit, mode):
-    return {1: "Custom", 2: "Self consumption"}[mode] if unit.startswith("Apex") else {1: "Customized UPS", 2: "PV Priority UPS"}[mode]
+# A Bluetti's modes, as this page names them: 1 Prioritize Grid (Customized UPS, Custom), 2 Prioritize Solar (PV Priority UPS, Self consumption).
+LOWS = {1: 95, 2: 80}   # the unit's own low limit in each mode, if nothing else is known
+FLOOR, NET = 90, 5      # the level to use the grid at until one is chosen, and how far below it the unit's own limit sits while the hub watches
+def mode_name(unit, mode): return {1: "Prioritize Grid", 2: "Prioritize Solar"}[mode]
+
+def own_low(mode, auto, lo, hi):
+    """The low limit the unit itself gets. On the grid it stays nearly full. On solar it's the chosen level, or a bit below it in automatic
+    mode: the hub acts first, and the unit's own limit still holds if the hub or the radio fails."""
+    return max(10, min(95, hi - 5) if mode == 1 else min(lo - NET if auto else lo, hi - 5))
+
+ROOM = 5   # how far below the chosen high level grid charging stops while there's sun
+def held(lo, hi): return max(lo + 5, hi - ROOM)
+
+def chosen(db, node, d):
+    """The range chosen on the page: (use the grid at, charge from the grid up to). Until one is chosen the unit's own settings count."""
+    row = db.execute("select lo, hi from ranges where node=?", (node,)).fetchone()
+    on = db.execute("select enabled from auto where node=?", (node,)).fetchone()
+    hi = d.get("hi") if (d.get("hi") or 0) >= 15 else 100
+    room = db.execute("select hi from room where node=?", (node,)).fetchone()
+    if room and hi == held(min(row[0] if row else FLOOR, room[0] - 5), room[0]): hi = room[0]   # held lower for solar, not chosen
+    if row: return min(row[0], hi - 5), hi
+    return min(d["lo"] if d.get("md") == 2 and not (on and on[0]) and (d.get("lo") or 0) >= 10 else FLOOR, hi - 5), hi
+
+def unit_want(db, node, n, want):
+    """Turns a request for a mode or a range into what the unit should get: its own low limit depends on both, and on automatic mode."""
+    if n not in (-1, -2, -15): return want
+    try: d = json.loads(db.execute("select data from latest where node=?", (node,)).fetchone()[0])
+    except (TypeError, ValueError): return want
+    on = db.execute("select enabled from auto where node=?", (node,)).fetchone(); on = bool(on and on[0])
+    lo, hi = chosen(db, node, d); real = d["hi"] if (d.get("hi") or 0) >= 15 else hi   # the unit's own high level can be lower for now
+    if n == -1: return own_low(want, on, lo, min(hi, real)) << 8 | want
+    if n == -15: return own_low(1 if d.get("md") == 1 else 2, on, lo, want & 255) << 8 | want & 255
+    return own_low(1 if d.get("md") == 1 else 2, on, want >> 8, want & 255) << 8 | want & 255
 
 class Auto:
-    """Automatic mode for an Elite: PV Priority while DC in covers everything going out, Customized otherwise.
-    Off unless someone turned it on. It works on 15-minute averages, so a passing cloud changes nothing."""
-    START, FLOOR, WINDOW, REST = 95, 90, 15 * 60, 30 * 60   # battery % to start at, battery % to give up at, seconds averaged, seconds between starts
+    """Automatic mode for a Bluetti: as much solar and as little grid as possible, with the battery kept for outages.
+    Solar once it covers everything going out. If it falls short, the battery fills the gap down to the chosen level, and then the grid
+    takes over until solar covers it again. After the sun is gone it goes back to the grid, to be full for the night.
+    Off unless someone turned it on. It works on 15-minute averages, so a passing cloud or a short load changes nothing.
+    An Elite takes no solar at 100%, so while there's sun the grid charges it only to 5% below the chosen high level."""
+    SHY = ("Elite 200 V2", "Elite 100 V2")   # measured on the 200; the 100 is taken to be the same. The Apex 300 keeps using solar when full
+    WINDOW, REST, BACK, DARK = 15 * 60, 30 * 60, 2, 15   # seconds averaged, seconds between starts, % above the low level to start at, watts that count as no sun
 
     def __init__(self, db): self.db, self.look = db, float("-inf")
 
     @classmethod
-    def decide(cls, rows, md, rest):
+    def decide(cls, rows, md, rest, lo=FLOOR):
         """rows: (soc, out, dc in, ac in), oldest first. rest: seconds since the last mode change. Returns (new mode or None, why)."""
-        if md not in (1, 2): return None, "Paused: the unit is in another mode"
+        if md not in (1, 2): return None, "Paused: the unit is in a mode Grid Keeper doesn't use"
         if not rows: return None, "Waiting for readings"
         soc = rows[-1][0]
-        if md == 2 and soc < cls.FLOOR: return 1, f"Battery fell below {cls.FLOOR}%"
+        if md == 2 and soc <= lo: return 1, f"Battery reached {lo}%"
         if len(rows) < 12: return None, "Waiting for 15 minutes of readings"
         out, dc, ac = (sum(r[i] for r in rows) / len(rows) for i in (1, 2, 3))
-        now = f"Solar input {dc:.0f}w, device usage {out:.0f}w (15 min average)"
-        # While the battery holds, solar is keeping up, whatever the average says: a full battery takes less DC than the sun offers
-        if md == 2: return (1, "Not enough sun. " + now) if soc < cls.START and dc < out * .9 else (None, "In solar mode. " + now)
+        now = f"Solar {dc:.0f}w, usage {out:.0f}w (15 min average)"
+        if md == 2:
+            # A full battery takes no DC at all, so only readings below 99% can tell that the sun is gone
+            seen = [r[2] for r in rows if r[0] < 99]
+            if len(seen) >= 10 and sum(seen) / len(seen) < cls.DARK: return 1, "No sun. " + now
+            return None, now
         # The Elite takes no DC at all at 100% , which hides good sun. If the battery held while the grid
         # gave next to nothing, solar carried the load, even though the average DC looks too low.
-        carried = rows[-1][0] >= rows[0][0] - 1 and soc >= 98 and ac < out * .1 and dc > out * .7
-        if dc < 50 or dc < out * 1.1 and not carried: return None, "Waiting for more sun. " + now
-        if soc < cls.START: return None, f"Enough sun, waiting for the battery to reach {cls.START}%"
+        carried = soc >= rows[0][0] - 1 and soc >= 98 and ac < out * .1 and dc > out * .7
+        if dc < cls.DARK or dc < out * 1.1 and not carried: return None, "Waiting for more sun. " + now
+        if soc < lo + cls.BACK: return None, f"Enough sun, waiting for the battery to reach {lo + cls.BACK}%"
         if rest < cls.REST: return None, "Enough sun, waiting a while since the last change"
-        return 2, "Enough sun. " + now
+        return 2, now
+
+    @classmethod
+    def sunny(cls, rows):
+        """Whether there's any sun, or None if it can't be told: a full Elite shows 0 W in full sun."""
+        seen = [r[2] for r in rows if r[0] < 100 or r[2] > 0]
+        return sum(seen) / len(seen) >= cls.DARK if len(rows) >= 12 and len(seen) >= 3 else None
+
+    def room(self, node, name, d, t, lo, hi, sun):
+        """Moves the level grid charging stops at. sun True: leave room, False: back to the chosen level, None: leave it. Returns whether room is left now."""
+        low, now = held(lo, hi), d.get("hi")
+        if now not in (low, hi) or low >= hi: return False
+        want = {True: low, False: hi, None: now}[sun]
+        last = self.db.execute("select max(ts) from commands where node=? and circuit=-15", (node,)).fetchone()[0] or 0
+        if want != now and t - last >= self.REST and not self.db.execute("select 1 from commands where status in ('new','sending') and circuit != -13 and ts > ?", (t - 40,)).fetchone():
+            if want == low: self.db.execute("replace into room values(?,?)", (node, hi))   # kept before sending, so a lost answer can't be taken for a choice
+            self.db.execute("insert into commands(ts, node, circuit, want, name, status, text) values(?,?,-15,?,?,'new','')", (t, node, hi << 8 | want, f"{name} grid charging up to {want}% (automatic)"))
+        return now == low
+
+    def grid(self, t):
+        """The grid as the Smart Panel sees it: True, False in an outage, None if it can't be told. A Bluetti can't tell:
+        in an outage its circuit may get power from the Delta Pro Ultra. Also returns the panel's mode."""
+        out = self.db.execute("select 1 from outages where end is null").fetchone()
+        for ts, raw in self.db.execute("select ts, data from latest"):
+            try: d = json.loads(raw)
+            except (TypeError, ValueError): continue
+            if isinstance(d, dict) and d.get("panel"):
+                if t - ts + d.get("age", 999) > 120 or d.get("gsta", 0) < 0: return False if out else None, None
+                return d.get("gv", 0) >= 90 and not out, d.get("mode")
+        return False if out else True, None   # no Smart Panel here
+
+    def refilled(self, node, t, hi):
+        """After an outage the battery fills up before it's used for solar again: until it's nearly full, or the unit has stopped charging.
+        Not every unit goes to 100% on the grid: the Elite 200 tops up from 98%, the Apex 300 stayed at 93% with its low limit at 95%."""
+        end = self.db.execute("select max(end) from outages where end > ?", (t - 86400,)).fetchone()[0]
+        if not end or (self.db.execute("select max(soc) from history where node=? and ts>=?", (node, end)).fetchone()[0] or 0) >= hi - 3: return True
+        count, extra = self.db.execute("select count(*), avg(pin - din - pout) from history where node=? and ts>? and din is not null", (node, t - self.WINDOW)).fetchone()
+        return t - end > self.WINDOW and count >= 12 and extra < 30
 
     def check(self, now, busy_node=None):
         if now - self.look < 60: return
         self.look, t = now, time.time()
-        for node, old in self.db.execute("select node, text from auto where enabled=1").fetchall():
+        self.tidy(busy_node)
+        units, (grid, panel_mode) = [], self.grid(t)
+        for node, old in self.db.execute("select node, text from auto where enabled=1 order by node").fetchall():
             row = self.db.execute("select name, ts, data from latest where node=?", (node,)).fetchone()
             try: d = json.loads(row[2])
             except (TypeError, ValueError): d = {}
+            units.append((node, old, row, d if isinstance(d, dict) else {}))
+        # While the Delta Pro Ultra runs the house, a refill comes out of it: one unit at a time
+        filling = {n for n, _, _, d in units if d.get("md") == 1 and d.get("ai", 0) - d.get("ao", 0) > 100} if panel_mode == 2 else set()
+        for node, old, row, d in units:
             last = self.db.execute("select max(ts) from commands where node=? and circuit=-1", (node,)).fetchone()[0] or 0
+            lo, hi = chosen(self.db, node, d); sun = None
             if node == busy_node: want, why = None, "Paused while the board is updated"
             elif not row or t - row[1] + d.get("age", 999) > 120: want, why = None, "Paused: no fresh readings"
-            else: want, why = self.decide(self.db.execute("select soc, pout, din, pin - din from history where node=? and ts>? and din is not null order by ts", (node, t - self.WINDOW)).fetchall(), d.get("md"), t - last)
+            elif grid is False: want, why = None, "Paused: the grid is down"
+            else:
+                rows = self.db.execute("select soc, pout, din, pin - din from history where node=? and ts>? and din is not null order by ts", (node, t - self.WINDOW)).fetchall()
+                want, why = self.decide(rows, d.get("md"), t - last, lo)
+                full = self.refilled(node, t, hi)
+                if d.get("md") == 1 and row[0] in self.SHY: sun = False if not full else self.sunny(rows) if grid else None   # after an outage it fills up first
+                if want == 2 and grid is None: want, why = None, "Paused: the Smart Panel can't say whether the grid is up"
+                elif want == 2 and not full: want, why = None, "Refilling after the outage"
+                elif want == 1 and filling and d["soc"] > lo: want, why = None, "Waiting for another battery to refill first"
             with self.db:
                 if want and t - last > 120 and not self.db.execute("select 1 from commands where status in ('new','sending') and circuit != -13 and ts > ?", (t - 40,)).fetchone():
                     self.db.execute("insert into commands(ts, node, circuit, want, name, status, text) values(?,?,-1,?,?,'new','')", (t, node, want, f"{row[0]} to {mode_name(row[0], want)} (automatic)"))
+                    if want == 1 and panel_mode == 2: filling.add(node)
+                elif not want and self.room(node, row[0] if row else "", d, t, lo, hi, sun) and d.get("md") == 1 and grid: why += ". Leaving room for solar"
                 if why != old: self.db.execute("update auto set text=? where node=?", (why, node))
+
+    def tidy(self, busy_node):
+        """Automatic mode was turned off while room was left for solar, and the unit couldn't be told then: back to the chosen level."""
+        t = time.time()
+        for node, name, ts, raw in self.db.execute("select l.node, l.name, l.ts, l.data from latest l join room r on r.node = l.node left join auto a on a.node = l.node where coalesce(a.enabled, 0) = 0").fetchall():
+            d = json.loads(raw)
+            if node == busy_node or t - ts + d.get("age", 999) > 45: continue
+            lo, hi = chosen(self.db, node, d)
+            with self.db:
+                if d.get("hi") == hi: self.db.execute("delete from room where node=?", (node,))
+                else: self.room(node, name, d, t, lo, hi, False)
 
 class Guard:
     """Self-powered runs the house from the Delta Pro Ultra, which can give 7,200 W. Goes back to Backup when the house
@@ -441,9 +599,9 @@ def report(up, node, name):
 
 def serve(port, link, db):
     buf, note, look, up, shown = b"", 0, 0, None, None
-    names, clock = load("panel.json", {}), {}
+    names, clock, counted = load("panel.json", {}), {}, None
     switcher, auto, guard, outage, dpu = Switcher(link, db), Auto(db), Guard(db), Outage(db), DpuLimit(db)
-    reader = None
+    reader, versions = None, Versions(link)
     queue, waiting, last = [], 0, 0  # the receiver takes two messages at a time: one on the air, one ready
     while True:
         now = time.monotonic()
@@ -472,6 +630,7 @@ def serve(port, link, db):
             if reader.done:
                 save("read-result.json", {"id": reader.id, "got": reader.got, "refused": reader.refused})
                 (DIR / "read.json").unlink(missing_ok=True); reader = None
+        if not up and not reader and not switcher.cmd and not queue and not waiting: queue += versions.due(now)
         if waiting and now - last > 4: waiting = 0
         while queue and waiting < 2:
             port.write(b"TX " + link.seal(*queue.pop(0)).hex().encode() + b"\n"); waiting += 1; last = now
@@ -490,7 +649,11 @@ def serve(port, link, db):
             if not got: print(f"ignored packet, {len(pkt)} bytes at {rssi:.0f} dBm", flush=True); continue
             node, kind, msg = got
             if kind == 2 and up and node == up.node: up.status(msg, time.monotonic())
-            if kind == 5: switcher.answer(node, msg); continue
+            if kind == 2: versions.heard(node, msg)
+            if kind == 5:
+                switcher.answer(node, msg)
+                if new_names(names, switcher.renamed): save("panel.json", names)
+                continue
             if kind == 6:
                 if reader: reader.answer(node, msg, time.monotonic())
                 continue
@@ -508,6 +671,7 @@ def serve(port, link, db):
                 try:
                     if kind == 4:
                         if panel_names(msg, known): save("panel.json", names)
+                        late_names(db, node, known)
                         continue
                     msg = json.dumps(panel(msg, known)).encode()
                 except (ValueError, struct.error, IndexError) as e: print(f"{name}: bad panel message ({e})", flush=True); continue
@@ -516,6 +680,9 @@ def serve(port, link, db):
             except (ValueError, KeyError, TypeError): pass
             try: outage.see(node, json.loads(msg), time.time())
             except (ValueError, KeyError, TypeError, AttributeError) as e: print("outage log:", e, flush=True)
+            if kind == 3:
+                try: counted = count_day(db, json.loads(msg), counted, time.time())
+                except (ValueError, KeyError, TypeError, sqlite3.Error) as e: print("day totals:", e, flush=True)
             if kind == 3: d = json.loads(msg); guard.see(node, d, time.time()); msg = f"{d['soc']}% use {d['uw']}w grid {d['gw']}w age {d['age']} memory {d['heap']}K".encode()
             print(f"{name}: {msg.decode('utf-8', 'replace')} {rssi:.0f} dBm snr {snr}", flush=True)
 

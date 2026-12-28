@@ -115,6 +115,7 @@ public class Main extends Activity {
     web = new WebView(this);
     web.setBackgroundColor(getColor(R.color.back));
     WebSettings s = web.getSettings();
+    try { s.setUserAgentString(s.getUserAgentString() + " GridKeeper/" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName); } catch (android.content.pm.PackageManager.NameNotFoundException e) { }   // so the page can tell when the app is out of date
     s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true);
     s.setAllowFileAccess(false); s.setAllowContentAccess(false);
     s.setMediaPlaybackRequiresUserGesture(false);   // so the page's own alarm can sound
@@ -248,7 +249,10 @@ public class Main extends Activity {
   private boolean ours(Uri u) { return u != null && hub.equals(u.getScheme() + "://" + u.getEncodedAuthority()); }
 
   private class Client extends WebViewClient {
-    @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return !ours(r.getUrl()); }
+    @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+      if (ours(r.getUrl()) && "/app/update".equals(r.getUrl().getPath())) { if (r.isForMainFrame() && r.hasGesture() && !locked) Update.check(Main.this, true); return true; }   // the Update button in Settings
+      return !ours(r.getUrl());
+    }
 
     @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
       String scheme = r.getUrl().getScheme();
@@ -278,6 +282,7 @@ public class Main extends Activity {
     @Override public void onPageFinished(WebView v, String url) {
       if (failed || !ours(Uri.parse(url))) return;
       shown = true; down.setVisibility(View.GONE); CookieManager.getInstance().flush(); offer(); setUpAway();
+      if (!phone || direct) Update.check(Main.this, false);
     }
 
     @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
@@ -287,7 +292,7 @@ public class Main extends Activity {
   }
 
   @Override public void onBackPressed() { if (!locked && shown && web.canGoBack()) web.goBack(); else moveTaskToBack(true); }
-  @Override protected void onResume() { super.onResume(); web.onResume(); if (locked) ask(); else if (failed) load(); }
+  @Override protected void onResume() { super.onResume(); web.onResume(); Update.resumed(this); if (locked) ask(); else if (failed) load(); }
   @Override protected void onStop() { super.onStop(); if (phone && !asking) hide(); }
   @Override protected void onPause() { super.onPause(); web.onPause(); clock.removeCallbacks(again); CookieManager.getInstance().flush(); }
   @Override protected void onDestroy() { clock.removeCallbacksAndMessages(null); turn++; closeTunnel(); work.shutdown(); root.removeView(web); web.destroy(); super.onDestroy(); }

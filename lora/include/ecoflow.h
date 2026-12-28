@@ -191,6 +191,8 @@ bool forceCharge(int source, bool on) {
 bool config(size_t (*build)(uint8_t *)) { uint8_t m[8]; size_t n = build(m); return send(0x0B, 0x0C, 0x21, m, n, 0x13); }
 bool setNumber(size_t (*build)(uint8_t, uint8_t *), uint8_t v) { uint8_t m[8]; size_t n = build(v, m); return n && send(0x0B, 0x0C, 0x21, m, n, 0x13); }
 bool setList(const uint8_t prio[12], uint8_t mid) { uint8_t m[80]; size_t n = panel::listMessage(prio, mid, m); return send(0x0B, 0x0C, 0x21, m, n, 0x13); }
+bool setName(const PanelData &d, int circuit, const char *text) { uint8_t m[128]; size_t n = panel::nameMessage(d, circuit, text, m); return n && send(0x0B, 0x0C, 0x21, m, n, 0x13); }
+bool askAll() { const uint8_t want[2] = {0x70, 0x01}; return send(0x0B, 0x0C, 0x21, want, 2, 0x13); }   // the panel sends all its settings again
 bool setReserve(uint8_t percent) { uint8_t m[8]; size_t n = panel::reserveMessage(percent, m); return send(0x0B, 0x0C, 0x21, m, n, 0x13); }
 
 // Handles messages for up to ms. Returns false once the link is gone or the panel has gone quiet.

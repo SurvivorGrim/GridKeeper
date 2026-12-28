@@ -3,6 +3,13 @@
 #include <stdlib.h>
 #include "../include/panel.h"
 int main(int c, char **v) {
+  if (c >= 4 && !strcmp(v[1], "name")) {   // name <circuit> <text> <settings messages in hex...>: the rename message for a panel that sent those
+    PanelData d; static uint8_t b[4096]; for (int a = 4; a < c; a++) { size_t n = strlen(v[a]) / 2; for (size_t i = 0; i < n; i++) { unsigned x; sscanf(v[a] + 2 * i, "%2x", &x); b[i] = x; } panel::readPush(d, b, n); }
+    uint8_t o[128]; size_t k = panel::nameMessage(d, atoi(v[2]), v[3], o); if (!k) { printf("refused"); return 0; }
+    for (size_t i = 0; i < k; i++) printf("%02x", o[i]);
+    PanelData::Info was = d.info[atoi(v[2]) - 1]; panel::readPush(d, o, k); const PanelData::Info &is = d.info[atoi(v[2]) - 1];
+    printf(" %s %d %d", d.name[atoi(v[2]) - 1], panel::sameInfo(was, is), panel::newerInfo(is, was)); return 0;
+  }
   if (c == 7) {   // <12 places> <12 links> <circuit> <group> <mid> x: the new list, then its message
     PanelData d; char *p = v[1], *l = v[2]; for (int i = 0; i < 12; i++) { d.prio[i] = strtol(p, &p, 10); d.link[i] = strtol(l, &l, 10); if (*p) p++; if (*l) l++; }
     uint8_t n[12], o[80]; if (!panel::newList(d, atoi(v[3]), atoi(v[4]), n)) { printf("refused"); return 0; }
