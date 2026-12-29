@@ -194,9 +194,11 @@ function topBars(what) {   // the same bars at the top of a unit's details
   const { flag, bars } = fourBars(o);
   return `<p class="st">${flag ? `<strong><b>⚠</b> ${flag}</strong>, ` : ''}${o.old ? 'Last known: ' : ''}${esc(o.st)}${o.left ? ', ' + o.left : ''}</p><div class="four">${bars}</div>`;
 }
+// Its limit is in amps, so the watts it allows depend on the voltage it measures (in tenths). 120 when there is no sensible reading.
+const unitVolts = v => v >= 1000 && v <= 1400 ? v / 10 : 120;
 function unitList() {
   const p = G.p, d = p?.d, gas = S.dcin && !S.dcin.source, all = G.batts.map(u => ({ open: 'u:' + u.id, name: u.name, model: u.model, have: u.have, old: u.old, problem: u.problem, st: u.st, left: u.left, soc: u.soc,
-    out: u.d.ao, grid: u.d.ai, gridMax: (u.amps || u.ampMax) * 120 || GRIDMAX[u.model], gridWarn: true, noGrid: u.d.v === 0, sun: u.d.di, sunMax: SUNMAX[u.model] }));
+    out: u.d.ao, grid: u.d.ai, gridMax: (u.amps || u.ampMax) * unitVolts(u.d.v) || GRIDMAX[u.model], gridWarn: true, noGrid: u.d.v === 0, sun: u.d.di, sunMax: SUNMAX[u.model] }));
   // The panel's own setting is how hard the DPU charges, so reaching it is normal and gets no color. The generator comes in on its solar ports.
   if (p?.have) all.push({ open: 'dpu', name: DPU, model: PRO, have: true, old: p.old, problem: p.problem, st: G.dst, left: !p.old && G.dst === 'On battery' && d.left > 0 && d.left < 10000 ? dur(d.left) + ' left' : '', soc: d.soc,
     out: G.dout, grid: G.din, gridMax: d.cw || 7200, noGrid: G.noGrid, sun: G.pv, sunMax: gas ? S.dcin.w : SUNMAX[PRO], sunLabel: gas ? 'Generator' : 'Solar' });
@@ -282,11 +284,20 @@ function toggle(c) {
 }
 // Sun forecast, from Open-Meteo: how much of a cloudless day's sun is expected. Only shown, nothing is controlled by it.
 const sunWords = d => (d.pct >= 75 ? 'Sunny' : d.pct >= 45 ? 'Partly sunny' : d.pct >= 20 ? 'Mostly cloudy' : 'Very little sun') + (d.sky ? `, ${d.sky}` : ''), hour = h => new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: 'numeric' });
+const KWH1 = x => x.toFixed(1), howLong = m => m >= 60 ? `${Math.round(m / 60)}h` : `${m} min`;
+// Solar of a day on the same scale as the Sun bar above it (the whole bar = a clear day): pale = forecast, solid = made so far, tick = expected by now.
+function solarBar(d, got) {
+  const all = d.pct > 0 && d.kwh > 0 ? d.kwh / d.pct * 100 : Math.max(got || 0, .1), at = x => Math.max(0, Math.min(100, x / all * 100)).toFixed(1);
+  return `<div class="ub"><span>Solar</span><div class="meter plan"><i class="src2 pale" style="width:${at(d.kwh)}%"></i>${got == null ? '' : `<i class="src2" style="width:${at(got)}%"></i>`}${d.by > 0 ? `<b style="left:${at(d.by)}%"></b>` : ''}</div><span class="uv">${got == null ? `about ${KWH1(d.kwh)}kwh` : `${KWH1(got)} of ${KWH1(d.kwh)}kwh`}</span></div>`;
+}
 function sunCard() {
   const w = S.weather; if (!w) return ''; if (!w.days.length) return '<div class="card sun"><p class="muted">Sun forecast: no answer from the weather service yet.</p></div>';
-  const today = new Date().toLocaleDateString('en-CA');
-  const size = (S.panels || []).reduce((a, g) => a + g.count * g.watts, 0), row = (name, p, text) => `<div class="ub"><span>${name}</span>${meter(Math.min(100, p), 'src2')}<span class="uv">${text}</span></div>`;
-  return `<div class="card sun">${w.days.map(d => `<div><small>${d.day === today ? 'Today' : 'Tomorrow'}</small><strong>${sunWords(d)}</strong>${row('Sun', d.pct, `${d.pct}% of a clear day`)}${d.kwh == null || !size ? '' : row('Solar peak', d.watts / size * 100, `${Math.round(d.watts / size * 100)}% · ${W(d.watts)} / ${W(size)}`)}${[d.kwh == null ? '' : `About ${d.kwh}kwh of solar in the day`, d.from == null || d.pct < 20 ? '' : `best ${hour(d.from)} to ${hour(d.to)}`].filter(Boolean).map((x, i) => i ? ' · ' + x : x).join('').replace(/^(.+)$/, '<small>$1</small>')}</div>`).join('')}</div>`;
+  const today = new Date().toLocaleDateString('en-CA'), size = (S.panels || []).length, t = S.sunToday;
+  return `<div class="card sun">${w.days.map(d => {
+    const now = d.day === today, solar = d.kwh != null && size, got = now && t ? t.kwh : null;
+    const notes = [solar && d.by > 0 ? `${KWH1(d.by)}kwh expected by now` : '', solar && got != null && t.full >= 30 ? `a full battery took less for ${howLong(t.full)}` : '', solar && d.watts ? `peak ${W(d.watts)}` : '', d.from == null || d.pct < 20 ? '' : `best ${hour(d.from)} to ${hour(d.to)}`].filter(Boolean).join(' · ');
+    return `<div><small>${now ? 'Today' : 'Tomorrow'}</small><strong>${sunWords(d)}</strong><div class="ub"><span>Sun</span>${meter(d.pct, 'src2')}<span class="uv">${d.pct}% of a clear day</span></div>${solar ? solarBar(d, got) : ''}${notes ? `<small>${notes.replace(/^b/, 'B')}</small>` : ''}</div>`;
+  }).join('')}</div>`;
 }
 function overview() {
   const p = G.p, d = p?.d, ok = p?.have, o = !p || p.old ? 'old' : '';

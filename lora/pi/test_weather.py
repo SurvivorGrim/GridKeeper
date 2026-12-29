@@ -12,6 +12,7 @@ for lat in (-90, -70, 0, 70, 90):
 # learning: needs 10 hours with real sun and room in the batteries; panels count from the day they were added
 G = [{"name": "a", "count": 2, "watts": 500, "since": ""}]; H = lambda n, kwh, room=True: {("2030-01-01", i): (kwh, room) for i in range(n)}; sun = {("2030-01-01", i): 500 for i in range(24)}
 assert weather.learn(H(9, .2), sun, G) == (1, 9) and abs(weather.learn(H(12, .2), sun, G)[0] - .5) < 1e-9 and weather.learn(H(12, .2, False), sun, G) == (1, 0) and weather.learn(H(12, 9), sun, G)[0] == 2 and weather.learn(H(12, .2), {}, G) == (1, 0)
+assert abs(weather.learn(H(12, .1, .5), sun, G)[0] - .5) < 1e-9, "half the panels, half the kwh"
 assert weather.learn(H(12, .2), sun, []) == (1, 0) and weather.learn(H(12, .2), sun, [{**G[0], "since": "2030-01-02"}]) == (1, 0) and weather.rated(G * 2) == 2000
 now = time.mktime((2030, 1, 15, 9, 0, 0, 0, 0, -1)); today = date(2030, 1, 15); asked = []; broken = [None]
 def answer(host, path, args):
@@ -29,6 +30,7 @@ assert weather.set_groups(D, [{"name": "Roof", "count": 2, "watts": 500}, {"name
 weather.refresh(D, made, now); a, b = weather.show(D, now)["days"]
 assert a["kwh"] == b["kwh"] == 4.0 and a["watts"] == 800 and len(weather.show(D, now)["could"]) == 7 and set(weather.show(D, now)["could"].values()) == {4.0} and a["pct"] > 70 and b["pct"] < 30 and (a["sky"], b["sky"]) == ("", "rain") and a["from"] < 13 <= a["to"], (a, b)
 assert set(asked[-1][1]) == {"latitude", "longitude", "daily", "hourly", "timezone", "past_days", "forecast_days"} and asked[-1][1]["latitude"] == 40.1, "only the rounded place is sent"
+assert a["by"] == .16 and "by" not in b and "hours" not in a and weather.by_now([0] * 9 + [100, 200, 400] + [0] * 12, now + 2.5 * 3600) == .5
 assert weather.show(D, now + 13 * 3600)["days"] == [], "too old"; assert len(weather.show(D, now + 11 * 3600)["days"]) == 2
 said = weather.load(D / "weather.json")["said"]; weather.refresh(D, {}, now + 7200); assert weather.load(D / "weather.json")["said"] == said == {"2030-01-15": {"mj": 8.0, "kwh": 4.0}}, "the morning's forecast stays"
 assert weather.show(D, now)["could"] == {}, "only days that were recorded"
@@ -62,7 +64,16 @@ def mins(node, h, w, soc, n=60): db.executemany("insert into history(node, ts, s
 db.execute("insert into latest values(2,'p',?,0,0,?)", (time.time(), json.dumps({"panel": 1})))
 mins(1, 0, 300, 80); mins(5, 0, 0, 100); mins(1, 1, 300, 97); mins(1, 2, 300, 80, 20); mins(1, 3, 100, 80); mins(2, 3, 1000, 60); db.execute("insert into day_wh values(?,-1,1000)", (t0 + 3 * 3600,)); db.commit()
 key = lambda h: (time.strftime("%Y-%m-%d", time.localtime(t0 + h * 3600)), time.localtime(t0 + h * 3600).tm_hour); s = {k: (round(v[0], 3), bool(v[1])) for k, v in dash.solar_hours().items()}
-assert s == {key(0): (.3, True), key(1): (.3, False), key(3): (.1, False)}, s
+assert s == {key(0): (.3, True), key(1): (0, False), key(3): (0, False)}, s
+# two equal groups, two batteries: the one with room counts alone. Unequal groups or one battery with both: a full one drops the hour
+mins(1, 5, 300, 97); mins(3, 5, 200, 80); mins(1, 6, 500, 97); db.commit(); g2 = [{"name": "a", "count": 2, "watts": 400, "since": ""}, {"name": "b", "count": 2, "watts": 400, "since": ""}]
+S5 = lambda g: (weather.save(D / "panels.json", {"groups": g}), {k: (round(v[0], 3), v[1]) for k, v in dash.solar_hours().items()})[1]
+assert S5(g2)[key(5)] == (.2, .5) and S5(g2)[key(6)] == (0, 0) and S5([g2[0], {**g2[1], "watts": 300}])[key(5)] == (0, 0) and S5(g2[:1])[key(5)] == (0, 0)
+# today so far: from midnight, without the generator, and the minutes a full battery took less
+mid = time.mktime((2031, 3, 5, 0, 0, 0, 0, 0, -1)); put = lambda node, m, w, soc: db.execute("insert into history(node, ts, soc, pin, pout, din, dout) values(?,?,?,0,0,?,0)", (node, mid + m * 60, soc, w))
+for m in range(60): put(1, 600 + m, 600, 99 if m < 40 else 90); put(3, 600 + m, 300, 80); put(1, m - 60, 900, 100)
+db.execute("insert into day_wh values(?,-1,100)", (mid + 3600,)); db.commit(); dash.sun_cache[0] = 0; assert dash.sun_today(mid + 700 * 60) == {"kwh": .8, "full": 40}, dash.sun_cache
+dash.sun_cache[0] = 0; assert dash.sun_today(mid + 3 * 86400) is None, "nothing recorded yet"; dash.sun_cache[0] = 0; assert "sunToday" in dash.state()
 # the app's own updates: only when signed in, nothing else can be read this way
 dash.APPS = D / "apps"; dash.APPS.mkdir(); assert call("/api/app")[1] == {}; (dash.APPS / "apps.json").write_text('{"tablet": {"code": 7}}'); (dash.APPS / "tablet.apk").write_bytes(b"PK123"); assert call("/api/app")[1]["tablet"]["code"] == 7 and call("/api/app", cookie="s=no")[0] == 401
 def raw(path, cookie="s=one"): k = http.client.HTTPConnection(host); k.request("GET", path, headers={"Cookie": cookie}); r = k.getresponse(); return r.status, r.read()

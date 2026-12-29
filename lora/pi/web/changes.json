@@ -1,5 +1,9 @@
-{"version": "2.0", "app": "1.8", "boards": {"814a3f82": "2.0", "f4f87b12": "2.0", "e67a6c10": "2.0", "76e0717b": "2.0", "1fe8455b": "1.9"}, "board": "2.0", "enough": {"Elite 10": ["1.9"]},
+{"version": "2.1", "app": "1.8", "boards": {"814a3f82": "2.0", "f4f87b12": "2.0", "e67a6c10": "2.0", "76e0717b": "2.0", "1fe8455b": "1.9"}, "board": "2.0", "enough": {"Elite 10": ["1.9"]},
  "list": [
+  {"version": "2.1", "date": "2026-12-29", "notes": [
+   "The Solar bar shows what your panels made today against the forecast, with a mark for what was expected by now.",
+   "The solar forecast can now learn from your panels while one battery is full, as long as another one has room.",
+   "The Grid bar of each battery uses the measured voltage, so it no longer goes over 100% in normal use."]},
   {"version": "2.0", "date": "2026-12-28", "notes": [
    "New Overview: four bars for every battery, amps for every circuit, and Home use split by where the power comes from.",
    "Each Home use bar opens a window that shows how it is worked out.",

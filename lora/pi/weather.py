@@ -33,9 +33,9 @@ LOSS = .8   # wiring, heat and conversion: what usually remains of the panels' r
 def rated(groups, day="9999"): return sum(g["count"] * g["watts"] for g in groups if g.get("since", "") <= day)
 
 def learn(got, sun, groups):
-    """How the panels do against LOSS, from past hours: 1 = as expected. got: {(day, hour): (kwh, room)}, sun: {(day, hour): W/m2}. A full battery takes less than the
-    panels could give, so only hours with room count. Roof angle and shade end up in this number. Returns it and how many hours it's from; 1 before there are 10."""
-    use = [(got[k][0], sun[k] / 1e6 * rated(groups, k[0]) * LOSS) for k in got if got[k][1] and sun.get(k, 0) >= 100 and rated(groups, k[0])]
+    """How the panels do against LOSS, from past hours: 1 = as expected. got: {(day, hour): (kwh, share)}, sun: {(day, hour): W/m2}. A full battery takes less than the
+    panels could give, so share says how much of the panels fed batteries with room (0 to 1), and kwh is only theirs. Roof angle and shade end up in this number. Returns it and how many hours it's from; 1 before there are 10."""
+    use = [(got[k][0], sun[k] / 1e6 * rated(groups, k[0]) * LOSS * got[k][1]) for k in got if got[k][1] and sun.get(k, 0) >= 100 and rated(groups, k[0])]
     want = sum(b for _, b in use)
     return (max(.3, min(2, sum(a for a, _ in use) / want)) if len(use) >= 10 else 1), len(use)
 
@@ -59,7 +59,7 @@ def by_hour(raw):
     return out
 
 def refresh(folder, got, now=None):
-    """One question to Open-Meteo. got: {(day, hour): (kwh of solar, True if the batteries had room)}."""
+    """One question to Open-Meteo. got: see learn()."""
     place = load(folder / "place.json")
     if not place: return
     now = now or time.time(); today = date.fromtimestamp(now); groups = load(folder / "panels.json").get("groups", [])
@@ -68,6 +68,7 @@ def refresh(folder, got, now=None):
     make = lambda day: {h: v / 1000 * rated(groups, day) * LOSS * k for (d, h), v in sun.items() if d == day}   # watts by hour
     for d in days:
         w = make(d["day"]); d["kwh"] = round(sum(w.values()) / 1000, 1) if rated(groups) else None; d["watts"] = round(max(w.values(), default=0), -1) if rated(groups) else None
+        d["hours"] = [round(w.get(h, 0)) for h in range(24)] if rated(groups) else None
     could = {d: round(sum(make(d).values()) / 1000, 2) for d in past if rated(groups, d) and any(x == d for x, _ in got)}
     old = load(folder / "weather.json"); said = {a: b for a, b in old.get("said", {}).items() if a > (today - timedelta(90)).isoformat()}
     if days and days[0]["day"] == today.isoformat() and time.localtime(now).tm_hour >= 5:   # what the morning said, to compare later
@@ -89,10 +90,19 @@ def set_groups(folder, groups, today=None):
         out.append({**n, "since": was["since"] if was else (today or date.today()).isoformat() if before else ""})
     save(folder / "panels.json", {"groups": out})
 
+def by_now(hours, now):
+    """Kwh the forecast expected from midnight until now."""
+    t = time.localtime(now); return round((sum(hours[:t.tm_hour]) + hours[t.tm_hour] * t.tm_min / 60) / 1000, 2)
+
 def show(folder, now=None):
-    """For the page: the place, and today and tomorrow unless that's too old."""
+    """For the page: the place, and today and tomorrow unless that's too old. Today also gets what was expected by now."""
     place = load(folder / "place.json")
     if not place: return None
     now = now or time.time(); w = load(folder / "weather.json"); today = date.fromtimestamp(now).isoformat()
-    fresh = now - w.get("ts", 0) < OLD
-    return {"place": place["name"], "days": [d for d in w.get("days", []) if fresh and d["day"] >= today], "hours": w.get("hours", 0), "could": w.get("could", {}), "ts": w.get("ts")}
+    fresh = now - w.get("ts", 0) < OLD; days = []
+    for d in w.get("days", []):
+        if not fresh or d["day"] < today: continue
+        hours = d.get("hours"); d = {k: v for k, v in d.items() if k != "hours"}
+        if hours and d["day"] == today: d["by"] = by_now(hours, now)
+        days.append(d)
+    return {"place": place["name"], "days": days, "hours": w.get("hours", 0), "could": w.get("could", {}), "ts": w.get("ts")}

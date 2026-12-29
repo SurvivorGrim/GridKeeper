@@ -34,7 +34,7 @@ def day(n,h):   # a believable day for the pictures: battery % and watts by hour
 if sc in("shot","demo"):
     k=lambda n: time.strftime("%Y-%m-%d",time.localtime(t+n*86400)); put=lambda f,x: json.dump(x,open(d+'/'+f,'w'))
     put('place.json',{"name":"Exampleville","lat":0,"lon":0}); put('panels.json',{"groups":[{"name":"Roof","count":4,"watts":400,"since":""},{"name":"Shed","count":2,"watts":400,"since":""}]})
-    put('weather.json',{"ts":t,"hours":40,"could":{},"days":[{"day":k(0),"pct":82,"sky":"","from":10,"to":15,"kwh":8.4,"watts":1510},{"day":k(1),"pct":38,"sky":"rain","from":11,"to":14,"kwh":3.9,"watts":720}]})
+    put('weather.json',{"ts":t,"hours":40,"could":{},"days":[{"day":k(0),"pct":82,"sky":"","from":10,"to":15,"kwh":8.4,"watts":1510,"hours":[0]*8+[300,700,1100,1400,1510,1300,1000,700,390]+[0]*7},{"day":k(1),"pct":38,"sky":"rain","from":11,"to":14,"kwh":3.9,"watts":720}]})
     put('settings.json',{"prices":[[0,15]],"low":25,"main":100,"quiet":[]}); known=json.load(open(dash.WEB/'changes.json')); put('boards.json',{str(i):{"id":next(h for h,v in known["boards"].items() if v==known["board"])} for i in N})
     db.execute("create table day_wh(day integer,what integer,wh real,primary key(day,what))")
 for i in range(1400 if sc in("shot","demo") else 0):

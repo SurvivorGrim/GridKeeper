@@ -84,7 +84,7 @@ def state():
             u["ampMax"] = AMP_UNITS.get(n["name"], 0)
             u["ampCharge"] = u["data"].get("am") if n["name"] == "Apex 300" else None   # it has a second limit, for charging only
         out.append(u)
-    return {"now": time.time(), "labels": labels(), "settings": settings(), "weather": weather.show(DIR), "panels": weather.load(DIR / "panels.json").get("groups", []), "units": out, "commands": commands(), "layout": layout(), "sun": last_sun(), "outage": (outages(1, time.time() - 600) or [None])[0], "update": updating(), "genSafe": GEN_SAFE, "dcin": dpu_input(), "backup": next((p for p in problems() if p[0] == "backup"), None), "still": still_off(time.time()), "over": overload(time.time()), "dpu": {"max": DPU_MAX, "safe": DPU_SAFE, "peak10": peak(600), "peakDay": peak(86400)}}
+    return {"now": time.time(), "labels": labels(), "settings": settings(), "weather": weather.show(DIR), "panels": weather.load(DIR / "panels.json").get("groups", []), "units": out, "commands": commands(), "layout": layout(), "sun": last_sun(), "sunToday": sun_today(), "outage": (outages(1, time.time() - 600) or [None])[0], "update": updating(), "genSafe": GEN_SAFE, "dcin": dpu_input(), "backup": next((p for p in problems() if p[0] == "backup"), None), "still": still_off(time.time()), "over": overload(time.time()), "dpu": {"max": DPU_MAX, "safe": DPU_SAFE, "peak10": peak(600), "peakDay": peak(86400)}}
 
 SOURCE = {0: "the grid", 1: "battery", 2: "the generator", 3: "nothing: emergency stop", 4: "nothing: no power source"}
 
@@ -252,15 +252,36 @@ def set_place(body):
     look_up(); return 200, {"weather": weather.show(DIR)}
 
 def solar_hours():
-    """{(day, hour): (kwh of solar, True if every battery that got some had room)} for hours that were recorded nearly whole. A generator's part is taken off."""
+    """{(day, hour): (kwh, share)} for hours that were recorded nearly whole, for weather.learn(). A full battery takes less than its panels could give. When as many
+    batteries get sun as there are equal panel groups, each has one group, so those with room still count (share = their part). Otherwise one full battery drops the hour."""
     panels = {n for n, raw in query("select node, data from latest") if json.loads(raw).get("panel")}; out, a = {}, time.time() - 60 * 86400
+    groups = weather.load(DIR / "panels.json").get("groups", [])
     for node, h, kwh, top, n, peak in query("select node, cast(ts / 3600 as int) h, sum(din) / 60000, max(soc), count(*), max(din) from history where ts > ? and din is not null group by node, h", (a,)):
-        o = out.setdefault(h, [0, True, 0]); o[0] += kwh * 60 / n; o[2] = max(o[2], n)
-        if peak > 10 and top >= 95: o[1] = False
+        o = out.setdefault(h, [[], 0]); o[1] = max(o[1], n)
+        if peak > 10: o[0].append((kwh * 60 / n, top < 95))
     try: gen = dict(query("select cast(day / 3600 as int) h, sum(wh) / 1000 from day_wh where what = -1 and day > ? group by h", (a,)))
     except sqlite3.OperationalError: gen = {}
-    now = int(time.time() // 3600)
-    return {(time.strftime("%Y-%m-%d", t := time.localtime(h * 3600)), t.tm_hour): (max(0, k - gen.get(h, 0)), room and not gen.get(h)) for h, (k, room, n) in out.items() if n >= 50 and h < now}
+    now, res = int(time.time() // 3600), {}
+    for h, (units, n) in out.items():
+        if n < 50 or h >= now: continue
+        t = time.localtime(h * 3600); day = time.strftime("%Y-%m-%d", t); there = [g["count"] * g["watts"] for g in groups if g.get("since", "") <= day]
+        room = [k for k, r in units if r]; each = len(units) == len(there) and len(set(there)) == 1
+        share = 0 if gen.get(h) else 1 if len(room) == len(units) else len(room) / len(units) if each else 0
+        res[day, t.tm_hour] = (sum(room) if share else 0, share)
+    return res
+
+sun_cache = [0, None]
+def sun_today(now=None):
+    """Solar kwh since midnight, the same sum as on History, and for how many minutes a full battery was holding it back. Looked up at most every 30 seconds."""
+    now = now or time.time()
+    if 0 <= now - sun_cache[0] < 30: return sun_cache[1]
+    a = time.mktime((*time.localtime(now)[:3], 0, 0, 0, 0, 0, -1))
+    try: kwh, n = query("select sum(din) / 60000, count(din) from history where ts >= ? and ts <= ?", (a, now))[0]; full = query("select count(distinct cast(ts / 60 as int)) from history where ts >= ? and ts <= ? and din > 10 and soc >= 99", (a, now))[0][0]
+    except sqlite3.OperationalError: return None
+    try: gen = query("select sum(wh) / 1000 from day_wh where what = -1 and day >= ?", (a,))[0][0] or 0
+    except sqlite3.OperationalError: gen = 0
+    sun_cache[:] = now, {"kwh": round(max(0, kwh - gen), 2), "full": full} if n else None
+    return sun_cache[1]
 
 def set_panels(body):
     """The solar panel groups, for the forecast."""

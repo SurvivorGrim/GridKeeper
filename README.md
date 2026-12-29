@@ -29,7 +29,7 @@ See and control your EcoFlow and Bluetti home batteries from your own web page, 
 
 **Automatic mode for solar (Bluetti).** Can switch a battery to solar priority when there's enough sun, and back when there isn't. Off unless you turn it on. If the Pi stops, the boards put those batteries back on the grid after 10 minutes.
 
-**Sun forecast (optional).** Enter your location and solar panels in Settings to see how much sun, and about how much solar power, to expect today and tomorrow. It's only shown and doesn't control anything.
+**Sun forecast (optional).** Enter your location and solar panels in Settings to see how much sun, and about how much solar power, to expect today and tomorrow, and how today's harvest compares. It's only shown and doesn't control anything.
 
 **Your names.** Rename batteries and circuits from the page. Circuit names are saved in the Smart Home Panel.
 
